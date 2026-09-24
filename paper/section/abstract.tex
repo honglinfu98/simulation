@@ -1,22 +1,48 @@
 \begin{abstract}
-Simulating limit-order-book (LOB) order flow is a core generative task for
-market-making world models, agent training, and counterfactual analysis.
-The \sppp{} (State-Space Point Process) predicts the next LOB event
-accurately, but we find that an uncapped decoder built on its backbone
-drifts or explodes when rolled out in closed loop. We propose \ssppp{}
-(Stable State-Space Point Process), which keeps the backbone and replaces
-only the output heads: a softmin-bounded rate head whose intensity has a
-hard closed-form ceiling (an exact dominating rate for Ogata thinning), and
-a soft-max mark head that is rate-neutral at a fixed state. The bounded
-intensity makes \ssppp{} stable in the point-process sense: the process is
-non-explosive, and the event count over any finite horizon is
-stochastically dominated by a homogeneous Poisson process at the ceiling. On three Coinbase assets,
-against six baselines with three training seeds each and empirically
-verified mean-rate calibration (15\% tolerance), \ssppp{} attains the best
-NLL and type accuracy on two of three assets and verifies calibration on
-all nine checkpoints, where the uncapped variant fails on six. \ssppp{}
-trains with a parallel scan and simulates with constant-cost state updates
-by exact thinning: a likelihood-trained model that predicts accurately and
-simulates reliably within our protocol, a practical foundation for
-market-making world models.
-\end{abstract}
+The limit order book simulation and prediction are important for financial market 
+analysis and market making strategies. The existing State-Space Point Process (SPPP) 
+model predicts the next LOB event accurately but suffers from instability when 
+rolled out which leads to drift or explosion in the simulation. We decouple the output 
+heads of the SPPP model to create a Stable State-Space Point Process (SSPPP) model. 
+The new model incorporates a softmin-bounded rate head and a soft-max mark head, 
+ensuring stability and non-explosiveness in the point-process sense. Decoupling the 
+heads gives us a hard closed-form intensity ceiling that bounds the event count and 
+prevents explosion, while the soft-max mark head keeps the rate neutral at a fixed 
+state so simulation stays stable. On Coinbase BTC, ETH, and SOL order flow against 
+six baselines and three seeds each, we attain the best NLL and type accuracy on two 
+of three assets (SOL NLL 0.27 vs. 0.38) and tie NHP on the third. We pass verified 
+rate calibration on all nine checkpoints where the uncapped S2P2 fails on six, and 
+lead five of twelve stylized facts in closed-loop roll-outs. The SSPPP model provides 
+a reliable and accurate framework for simulating limit order book events, making it 
+a practical foundation for market-making world models and agent training.
+
+% Simulating limit-order-book (LOB) order flow is a core generative task for
+% market-making world models, agent training, and counterfactual analysis.
+% The \sppp{} (State-Space Point Process) predicts the next LOB event
+% accurately, but we find that an uncapped decoder built on its backbone
+% drifts or explodes when rolled out in closed loop. We propose \ssppp{}
+% (Stable State-Space Point Process), which keeps the backbone and replaces
+% only the output heads: a softmin-bounded rate head whose intensity has a
+% hard closed-form ceiling (an exact dominating rate for Ogata thinning), and
+% a soft-max mark head that is rate-neutral at a fixed state. The bounded
+% intensity makes \ssppp{} stable in the point-process sense: the process is
+% non-explosive, and the event count over any finite horizon is
+% stochastically dominated by a homogeneous Poisson process at the ceiling. On three Coinbase assets,
+% against six baselines with three training seeds each and empirically
+% verified mean-rate calibration (15\% tolerance), \ssppp{} attains the best
+% NLL and type accuracy on two of three assets and verifies calibration on
+% all nine checkpoints, where the uncapped variant fails on six. \ssppp{}
+% trains with a parallel scan and simulates with constant-cost state updates
+% by exact thinning: a likelihood-trained model that predicts accurately and
+% simulates reliably within our protocol, a practical foundation for
+% market-making world models.
+% \end{abstract}
+
+
+
+% 1. Context: 
+% 2. Gap: 
+% 3. Method: 
+% 4. Why it works: 
+% 5. Results: 
+% 6. Takeaway: 
