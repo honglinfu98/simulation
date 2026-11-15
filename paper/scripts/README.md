@@ -30,7 +30,7 @@ cd paper && pdflatex main && bibtex main && pdflatex main && pdflatex main
 | `collect_results.py` | experiment dirs (genuine json, sf json, master/sf logs) | `data/results.json` |
 | `probe_hazard.py` | final_v2 checkpoints + Gemini test data | `data/hazard_profiles.json` |
 | `make_tables.py` | `data/results.json` | `tables/tab_gemini_prediction.tex`, `tab_gemini_sf.tex`, `tab_multiasset_prediction.tex`, `tab_multiasset_sf.tex`, `tab_calibration_outcomes.tex` |
-| `make_plots.py` | both data files | `figs/fig_hazard_profile.pdf`, `fig_fano_scale.pdf`, `fig_forest.pdf`, `fig_cal_ladder.pdf` |
+| `make_plots.py` | both data files + `data/sf_facts_<coin>.json` | `figs/fig_hazard_profile.pdf`, `fig_fano_scale.pdf`, `fig_sf_assets.pdf` (per-asset stylized-fact heatmap, Figure 3), `fig_cal_ladder.pdf` |
 
 ## Statistical conventions (enforced in make_tables.py; match scripts/final_report.py)
 

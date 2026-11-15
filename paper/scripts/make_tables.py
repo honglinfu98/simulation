@@ -275,6 +275,41 @@ model & 38\,ev/s & 48\,ev/s & 24\,ev/s\\
 \bottomrule
 \end{{tabular}}""")
 
+    # ---- Table: calibration outcomes + cost (main text) -------------------
+    # Cost numbers come from the one-GPU speed bench (scripts/speed_bench.py),
+    # not from results.json: train step = one fwd+bwd on 64x1024 events (scan
+    # for the S2P2 family, speedup vs its sequential loop); simulation =
+    # events per wall-second, 8x60 s roll-outs. SS2P2 lists inversion / exact-
+    # ceiling thinning. S2P2pub was not speed-benchmarked.
+    COST = {"nhp": ("4.35", "--", "1253"), "lstm": ("0.019", "--", "2083"),
+            "sahp": ("0.059", "--", "583"), "pct-lstm": ("0.79", "--", "1919"),
+            "s2p2": ("0.055", r"$64\times$", "1163"),
+            "s2p2-pub": ("--", "--", "--"),
+            "ss2p2-full": ("0.059", r"$60\times$", r"879\,/\,353")}
+    lines = []
+    for mdl in MODELS:
+        if mdl == "sahp":
+            cal = [r"\multicolumn{3}{c}{\emph{not calibrated}}"]
+        else:
+            cal = []
+            for dsn in COINS:
+                total = sum(1 for s in [1, 2, 3] if f"{mdl}-s{s}" in D[dsn])
+                ok = sum(1 for s in [1, 2, 3]
+                         if D[dsn].get(f"{mdl}-s{s}", {}).get("sf"))
+                cell = f"{ok}/{total}"
+                cal.append(rf"\textbf{{{cell}}}" if ok < total else cell)
+        lines.append(LABEL[mdl] + " & " + " & ".join(cal + list(COST[mdl]))
+                     + r"\\")
+    w(os.path.join(OUT, "tab_cal_eff.tex"), rf"""\begin{{tabular}}{{lccc@{{\hspace{{10pt}}}}ccc}}
+\toprule
+ & \multicolumn{{3}}{{c}}{{verified calibration}} & \multicolumn{{3}}{{c}}{{cost (one GPU)}}\\
+\cmidrule(lr){{2-4}}\cmidrule(lr){{5-7}}
+model & BTC & ETH & SOL & step (s) & vs.\ loop & sim.\ ev/s\\
+\midrule
+{chr(10).join(lines)}
+\bottomrule
+\end{{tabular}}""")
+
     # exclusion notes for captions
     for dsn in COINS:
         ex = excluded(D[dsn])

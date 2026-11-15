@@ -1,0 +1,49 @@
+% Material moved from section/experiments.tex to meet the 9-page limit.
+
+\subsection{Baseline and protocol details}
+\label{subsec:appx-baselines}
+\textbf{SAHP} \citep{zhang2020self} is a two-layer, four-head causal
+transformer encoder with a softplus intensity held piecewise-constant
+between events. We did not port the published decay parameterization.
+\textbf{PCT-LSTM} \citep{Shi2022StateSimulation} is the state-dependent
+parallel neural Hawkes process (CT4LSTM-PPP) without its exogenous
+market-state input. Its event-driven cell is ported unchanged.
+\textbf{\spppub{}} ports the published configuration, with complex DPLR
+states, backward-ZOH drive, relative-time dynamics, post-norm, and a
+per-type ScaledSoftplus head. The published training recipe differs from
+ours in its larger learning rate, its 300 epochs, and its Monte Carlo
+compensator.
+
+Any batch failure or non-finite value aborts the run.
+
+\subsection{Per-asset pattern}
+\label{subsec:appx-per-asset}
+The assets where \ssppp{} leads (ETH and SOL) and the one where it trails
+(BTC) differ in market character. One reading is that SOL and ETH order
+flow on Coinbase carries more repeated manipulation footprints, of the
+kind the companion detector of \citet{fu2026tfow} targets, while BTC flow
+is closer to natural trading. A decoder that fits recurring structure
+would then gain on ETH and SOL and lose on BTC. Two facts bound this
+reading. The BTC deficit is confined to timing, since \ssppp{} ties \nhp{}
+on next-type accuracy ($0.448$ vs.\ $0.449$) and concedes only the
+likelihood. Expected-time MAE does not follow the split, since PCT-LSTM is
+lowest on ETH and SOL. We report the asset split as an observation.
+Testing the manipulation reading requires scoring the anomaly fraction of
+each stream with the detector, which we leave open.
+% AUTHOR ACTION REQUIRED: the manipulation-footprint reading is a
+% hypothesis with no supporting measurement in this repo (the TFOW draft
+% reports no per-asset anomaly rates). Either run the TFOW detector on the
+% three streams and report anomaly fractions, or keep the hedged wording.
+% The remaining gap to \nhp{} is in timing on BTC, and a per-gap decomposition
+% of timeNLL $= -\log\lambda(t_i) + \Delta u_i$ (event term $+$ compensator
+% mass) shows it is not about bursts: the state-space family's event terms beat
+% \nhp's ($-4.87$ \ssppp{} vs.\ $-4.29$). The entire gap is compensator mass
+% in \emph{quiet gaps}: mean per-gap rescaled mass is $1.85$ (\ssppp) and
+% $2.38$ (\sppp) against \nhp's near-ideal $1.07$ (target $1$), with the
+% excess accruing in gaps beyond $0.1$\,s: \ssppp{} integrates $4.3$ units
+% of intensity across a $0.5$--$2$\,s lull where \nhp{} integrates $0.8$. The
+% insight is mechanistic: \nhp{} decays toward a \emph{learned steady state}
+% that tracks the falling empirical hazard of long gaps, while the state-space
+% family, with no dedicated resting-rate parameter, stays hot through lulls.
+% This quiet-gap cost is the deliberate price of stability; what it buys is the
+% subject of Sections 4.3 and 4.4.

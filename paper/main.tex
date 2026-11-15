@@ -52,35 +52,46 @@ Paper under double-blind review}
 \input{section/background}
 \input{section/method}
 \input{section/experiments}
+\input{section/fano_gap}
+\input{section/wash_trading}
 \input{section/conclusion}
 
 \subsection*{AI use statement}
 % Required by ICLR 2027; does not count toward the page limit.
-% TODO(author): replace the bracketed placeholders per the ICLR 2027 AI Policy.
-In this work, we used generative AI tools for [tasks with required disclosure].
-We have not used generative AI tools for [other tasks with required
-disclosure], and [the rest of the required disclosure tasks] are not
-applicable to this work. We have reviewed all AI-assisted work and take
-responsibility for the final content of this work, including text, claims,
-and artifacts produced with the aid of generative AI.
+We used large language models for five tasks. They helped draft and edit
+the text, including a full prose pass over the submitted version. They
+found related work. They assisted research execution, for example by
+auditing our implementation against the published \sppp{} code and by
+writing the analysis and plotting scripts and the wash-trading detector.
+They drafted sections of the paper. They proved and checked mathematical
+claims, such as the bounds in Section~\ref{subsec:training} and
+Appendix~\ref{sec:appendix}. We reviewed every piece of AI-assisted work
+and take responsibility for the final content, including text, claims, and
+artifacts produced with that assistance.
 
 \subsection*{Reproducibility statement}
 % Recommended by ICLR 2027; does not count toward the page limit.
 % TODO(author): add the code URL once the anonymized repository exists.
-Appendix~\ref{sec:appendix} states the rate-bound propositions with proofs,
-the full calibration protocol with the per-checkpoint multipliers $\kappa$,
-the metric definitions (NLL quadrature, conditional type accuracy,
-expected-time MAE), the order-flow proxy behind the stylized-fact battery,
-the complete model and training configuration (optimizer, schedule, seeds,
+Appendix~\ref{sec:appendix} states the rate-bound propositions with their
+proofs, the calibration protocol with the per-checkpoint multipliers
+$\kappa$, the metric definitions (NLL quadrature, conditional type
+accuracy, expected-time MAE), the order-flow proxy behind the stylized-fact
+battery, the model and training configuration (optimizer, schedule, seeds,
 $z_{\max}$, $\varsigma$ initialization), and the dataset facts (assets,
-splits, event vocabulary, test-event counts). Every roll-out is seeded and
-deterministic, and scripts that regenerate every table and figure from the
-raw results accompany the submission.
+splits, event vocabulary, test-event counts). Section~\ref{sec:appx-wash}
+states the wash-trading detector's thresholds and the planting protocol of
+its recall study, and its tables are generated from the detector outputs
+by a script in the submission. Every roll-out is seeded and deterministic.
+Scripts that regenerate every table and figure from the raw results
+accompany the submission.
 
 \bibliography{orderbook_references,references}
 \bibliographystyle{iclr2027_conference}
 
 \appendix
 \input{section/appendix}
+% The wash-trading study (section/wash_trading.tex) moved into the main body
+% on 2026-10-31; section/appx_wash_trading.tex is the superseded appendix
+% version and is no longer input. Tables from scripts/wash/collect_results.py.
 
 \end{document}

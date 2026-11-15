@@ -86,7 +86,7 @@ SMTP_PASS = "..."        # Gmail App Password
 
 ### 2. Build the dataset
 
-Extraction runs on the UCL HPC cluster (needs Kaiko/GCS credentials; see
+Extraction runs on the UCL HPC cluster (order books and trades come from Cloudburst via GCS; needs the Cloudburst service-account credential, see
 `volume_set_mtpp/extract/README.md`), then event construction:
 ```
 python scripts/fetch_data.py orderbook --crypto eth --parallel 4

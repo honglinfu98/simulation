@@ -1,31 +1,38 @@
 \section{Discussion and Conclusion}
 \label{sec:conclusion}
 
-We held seven neural MTPPs to both sides of the prediction--simulation
-tension on three Coinbase assets at production rates; failures count as
-results. The uncapped \sppp{}
-decoder is not a reliable simulator: it fails verified calibration on 6
-of 9 checkpoints (all three on SOL), and a faithful published-configuration
-port fails 3 of 9 with the same signatures. \ssppp{}, differing only in the output heads, achieves the best SOL NLL
-and accuracy (PCT-LSTM has lower MAE), leads on ETH, ties the best BTC
-marks, verifies calibration on all nine checkpoints, and leads five of
-twelve stylized facts, competitive on the rest.
+On three assets, \ssppp{} has the best NLL and accuracy on SOL and ETH,
+ties the best BTC marks, and leads five of twelve stylized facts. It
+calibrated smoothly and verified on all nine checkpoints. The uncapped
+\sppp{} decoders reproducibly fail this process-fidelity gate
+\citep{kumar2025f2sp}, with near-critical sensitivity to rescaling:
+\spppu{} on 6 of 9 checkpoints (all three on SOL) and the faithful port
+\spppub{} on 3~of~9. The bound cost little, since prediction held and
+exact thinning runs far above real time.
 
-The pattern is the one \citet{kumar2025f2sp} describe for stochastic
-systems: the uncapped decoder is state of the art on realization fidelity
-(NLL) and fails process fidelity (verified rate) outright. First,
-closed-loop reliability tracked the head rather than training quality:
-the uncapped head fails reproducibly with near-critical rescaling
-sensitivity; the bounded head's calibration was a smooth root-find that
-always verified.
-Second, the bound was nearly free: predictive performance held, training
-runs at scan speed, and exact thinning runs far above real time.
+The fitted compensator also serves detection. Section~\ref{sec:appx-wash}
+evaluates seven probabilistic wash-trading queries and the differential
+3S statistics on the rescaled gaps of \ssppp{} over 14 days of Kraken
+order flow for ten pairs screened as wash candidates and three controls.
+The planted millisecond practices are recovered on the suspects, and the
+real data show periodic insert-then-own-fill shapes at round sizes on
+CFG, PLUME, SXT, ZAMA and PRO, clocked one-size volume bots on ZRX and
+DEEP, and multi-minute one-sided sweeps on ZAMA, while the controls show
+that the second-order exceedance is specific to the thin pairs. The public
+feed cannot distinguish a self-match from a marketable limit order
+reported before its fill, so these are signatures, not proven wash
+trades.
 
-Limits: three streams from one crypto venue; realism is scored on signed
-order-flow statistics rather than price paths, and downstream utility in
-the train-on-synthetic sense of \citet{ang2026ctbench} is untested.
-The guarantee is boundedness, not realism: the LSTM is stable yet
-near-Poisson, \ssppp{} leaves a Fano gap, \nhp{} keeps the BTC timing
-lead, and component attribution awaits ablations. Agent-conditioned marks
-cannot violate the ceiling; this and \citet{chang2024probabilistic}'s
-queries are open.
+The study has limits. We use three streams from one crypto venue, we
+score order-flow statistics rather than price paths, and the utility of
+training on synthetic data \citep{ang2026ctbench} is untested. The
+guarantee is boundedness rather than realism. The LSTM is stable yet
+near-Poisson, \ssppp{} leaves a Fano gap that Section~\ref{sec:fano-gap}
+closes to within a factor of two by replacing the learned rate head with a
+moment-fitted linear ground, and \nhp{} keeps the BTC likelihood lead. The attribution of the gains to individual components,
+including carried-state training, awaits ablations. Agent-conditioned
+marks, which cannot violate the ceiling, remain open. For the detection
+study, the open items are a clean-venue reference for the same assets,
+size as a modelled mark so that the matched rules become likelihood
+terms, and account-level data for the qualification stage that the
+public feed cannot supply.

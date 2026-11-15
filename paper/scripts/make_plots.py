@@ -7,7 +7,7 @@ Inputs:  paper/data/results.json          (collect_results.py)
          paper/data/hazard_profiles.json  (probe_hazard.py)
 Outputs: paper/figs/fig_hazard_profile.pdf
          paper/figs/fig_fano_scale.pdf
-         paper/figs/fig_forest.pdf
+         paper/figs/fig_sf_assets.pdf
          paper/figs/fig_cal_ladder.pdf
 """
 import json
@@ -145,85 +145,154 @@ def sf_checkpoint_vals(ds, mdl, key):
     return vals
 
 
-def fig_forest(D):
-    """All ten stylized facts x three assets: relative error vs real
-    (per-rollout matched bootstrap real; rollouts averaged per checkpoint;
-    95% t-CI across checkpoints). Reads data/sf_facts_<coin>.json."""
-    coins = ["btc", "eth", "sol"]
-    coin_lbl = {"btc": "BTC", "eth": "ETH", "sol": "SOL"}
-    models = ["nhp", "lstm", "pct-lstm", "ss2p2-full"]
-    FACTS = [
-        ("__rate__", "F0 event rate"),
-        ("f1_mean_abs_acf_1_10", "F1 |ACF r|"),
-        ("__fano__", "F2 Fano"),
-        ("f2_excess_kurtosis", "F3 kurtosis"),
-        ("f2_hill_index", "F4 Hill index"),
-        ("f3_skewness", "F5 skewness"),
-        ("f6_mean_acf_abs_1_10", "F6 clustering"),
-        ("f7_rescaled_kurtosis", "F7 agg. kurtosis"),
-        ("f8_powerlaw_exponent", "F8 decay exp."),
-        ("f9_mean_leverage_1_10", "F9 leverage"),
-        ("f10_volume_volatility_corr", "F10 act.--vol"),
-        ("f11_timescale_asymmetry", "F11 asymmetry"),
-    ]
-    F = {c: json.load(open(os.path.join(DATA, f"sf_facts_{c}.json")))
-         for c in coins}
+SF_COINS = [("btc", "BTC"), ("eth", "ETH"), ("sol", "SOL")]
+SF_MODELS = ["nhp", "lstm", "pct-lstm", "ss2p2-full"]
+# (key, code, short header); F0/F2 come from results.json, the rest from
+# data/sf_facts_<coin>.json. Full names are in the figure caption.
+SF_FACTS = [
+    ("__rate__", "F0", "rate"),
+    ("f1_mean_abs_acf_1_10", "F1", "|ACF r|"),
+    ("__fano__", "F2", "Fano"),
+    ("f2_excess_kurtosis", "F3", "kurt."),
+    ("f2_hill_index", "F4", "Hill"),
+    ("f3_skewness", "F5", "skew"),
+    ("f6_mean_acf_abs_1_10", "F6", "clust."),
+    ("f7_rescaled_kurtosis", "F7", "agg.\nkurt."),
+    ("f8_powerlaw_exponent", "F8", "decay"),
+    ("f9_mean_leverage_1_10", "F9", "lever."),
+    ("f10_volume_volatility_corr", "F10", "act.–\nvol."),
+    ("f11_timescale_asymmetry", "F11", "asym."),
+]
 
-    def rel_errs(coin, mdl, key):
-        out = []
-        for sd in [1, 2, 3]:
-            if key in ("__rate__", "__fano__"):
-                sf = (D[coin].get(f"{mdl}-s{sd}", {}) or {}).get("sf") or {}
-                vals = []
-                for r in sf.values():
-                    if key == "__rate__":
-                        vals.append(abs(r["rate_model"] - r["rate_real"])
-                                    / max(abs(r["rate_real"]), 1e-9))
-                    else:
-                        fm = np.array(r["fano_model"], float)
-                        fr = np.array(r["fano_real"], float)
-                        vals.append(float(np.mean(np.abs(fm - fr)
-                                                  / np.maximum(np.abs(fr), 1e-9))))
-                if vals:
-                    out.append(sum(vals) / len(vals))
-                continue
-            arm = F[coin].get(f"{mdl}-s{sd}", {})
+
+def load_sf_facts():
+    return {c: json.load(open(os.path.join(DATA, f"sf_facts_{c}.json")))
+            for c, _ in SF_COINS}
+
+
+def sf_rel_errs(D, F, coin, mdl, key):
+    """One relative error |sim - real| / |real| per calibrated checkpoint
+    (roll-outs averaged within checkpoint, each against its matched
+    bootstrap real sample; F2 averaged over the six bucket scales)."""
+    out = []
+    for sd in [1, 2, 3]:
+        if key in ("__rate__", "__fano__"):
+            sf = (D[coin].get(f"{mdl}-s{sd}", {}) or {}).get("sf") or {}
             vals = []
-            for r in arm.values():
-                mv, rv = r["model"].get(key), r["real"].get(key)
-                if mv is None or rv is None or mv != mv or rv != rv:
-                    continue
-                vals.append(abs(mv - rv) / max(abs(rv), 1e-9))
+            for r in sf.values():
+                if key == "__rate__":
+                    vals.append(abs(r["rate_model"] - r["rate_real"])
+                                / max(abs(r["rate_real"]), 1e-9))
+                else:
+                    fm = np.array(r["fano_model"], float)
+                    fr = np.array(r["fano_real"], float)
+                    vals.append(float(np.mean(np.abs(fm - fr)
+                                              / np.maximum(np.abs(fr), 1e-9))))
             if vals:
                 out.append(sum(vals) / len(vals))
-        return out
-
-    fig, axes = plt.subplots(2, 6, figsize=(7.6, 4.0), sharey=True)
-    for ax, (key, ttl) in zip(axes.flat, FACTS):
-        for yi, mdl in enumerate(models):
-            vals = []
-            for coin in coins:
-                vals.extend(rel_errs(coin, mdl, key))   # one value per checkpoint
-            if not vals:
+            continue
+        arm = F[coin].get(f"{mdl}-s{sd}", {})
+        vals = []
+        for r in arm.values():
+            mv, rv = r["model"].get(key), r["real"].get(key)
+            if mv is None or rv is None or mv != mv or rv != rv:
                 continue
-            m, c = mean_ci(vals)
-            st = STYLE[mdl]
-            ax.errorbar(m, yi, xerr=(c if c == c else None),
-                        fmt=st["marker"], color=st["color"], ms=5.0,
-                        capsize=1.5, elinewidth=0.8)
-        ax.set_title(ttl, fontsize=10)
-        ax.set_xlim(left=0)
-        from matplotlib.ticker import MaxNLocator
-        ax.xaxis.set_major_locator(MaxNLocator(3))
-        ax.tick_params(labelsize=9)
-        ax.invert_yaxis()
-    for row in range(2):
-        axes[row, 0].set_yticks(range(len(models)))
-        axes[row, 0].set_yticklabels([STYLE[m]["label"] for m in models], fontsize=9.5)
-    fig.tight_layout()
-    fig.savefig(os.path.join(FIGS, "fig_forest.pdf"))
+            vals.append(abs(mv - rv) / max(abs(rv), 1e-9))
+        if vals:
+            out.append(sum(vals) / len(vals))
+    return out
+
+
+def fmt_re(v):
+    """Cell label; also the precision at which ties for 'best' are judged."""
+    return f"{v:.2f}" if v < 1 else (f"{v:.1f}" if v < 10 else f"{v:.0f}")
+
+
+def sf_grid(D, F):
+    """{(coin, mdl, key): (mean, ci)} over checkpoints, plus the set of
+    (coin, mdl, key) cells that are best (lowest at display precision)
+    among SF_MODELS for their asset and fact."""
+    stats, best = {}, set()
+    for coin, _ in SF_COINS:
+        for key, _, _ in SF_FACTS:
+            for mdl in SF_MODELS:
+                stats[coin, mdl, key] = mean_ci(sf_rel_errs(D, F, coin, mdl, key))
+            shown = {m: float(fmt_re(stats[coin, m, key][0])) for m in SF_MODELS}
+            lo = min(shown.values())
+            best |= {(coin, m, key) for m in SF_MODELS if shown[m] == lo}
+    return stats, best
+
+
+def fig_sf_assets(D):
+    """Stylized-fact battery per asset: heatmap of relative error vs real,
+    rows = asset x model, columns = F0-F11. Cell = mean over calibrated
+    checkpoints; boxed bold = lowest per (asset, fact)."""
+    from matplotlib.colors import LogNorm
+    from matplotlib.ticker import FixedLocator, NullLocator
+
+    stats, best = sf_grid(D, load_sf_facts())
+    cmap = plt.get_cmap("Oranges")
+    lo, hi = 0.08, 10.0
+    norm = LogNorm(lo, hi)
+    gap = 0.4                                     # blank rows between assets
+    rows = [(ci, coin, mi, mdl) for ci, (coin, _) in enumerate(SF_COINS)
+            for mi, mdl in enumerate(SF_MODELS)]
+    ypos = {(coin, mdl): ci * (len(SF_MODELS) + gap) + mi
+            for ci, coin, mi, mdl in rows}
+
+    fig, ax = plt.subplots(figsize=(5.5, 2.9))
+    for ci, coin, mi, mdl in rows:
+        y = ypos[coin, mdl]
+        for fi, (key, _, _) in enumerate(SF_FACTS):
+            v = stats[coin, mdl, key][0]
+            ax.add_patch(plt.Rectangle((fi, y), 0.95, 0.9, lw=0,
+                                       color=cmap(norm(np.clip(v, lo, hi)))))
+            is_best = (coin, mdl, key) in best
+            if is_best:
+                ax.add_patch(plt.Rectangle((fi + 0.02, y + 0.02), 0.91, 0.86,
+                                           fill=False, ec="#111", lw=0.9))
+            ax.text(fi + 0.475, y + 0.45, fmt_re(v), ha="center", va="center",
+                    fontsize=6.3, fontweight="bold" if is_best else "normal",
+                    color="white" if norm(v) > 0.62 else "#222")
+    n_rows = len(SF_COINS) * (len(SF_MODELS) + gap) - gap
+    head = 1.9                                    # header band, in row units
+    ax.set_xlim(0, len(SF_FACTS))
+    ax.set_ylim(n_rows, -head)                    # inverted: BTC on top
+    ax.set_xticks([])
+    for fi, (_, code, name) in enumerate(SF_FACTS):
+        ax.text(fi + 0.475, -head, f"{code}\n{name}", ha="center", va="top",
+                fontsize=6.5, linespacing=1.1)
+    ax.tick_params(length=0, pad=2)
+    ax.set_yticks([ypos[coin, mdl] + 0.45 for _, coin, _, mdl in rows])
+    ax.set_yticklabels([STYLE[mdl]["label"].replace(" (ours)", "")
+                        for _, _, _, mdl in rows], fontsize=7)
+    for t, (_, _, _, mdl) in zip(ax.get_yticklabels(), rows):
+        if mdl == "ss2p2-full":
+            t.set_fontweight("bold")
+    from matplotlib.transforms import blended_transform_factory
+    xa_yd = blended_transform_factory(ax.transAxes, ax.transData)
+    for ci, (_, lbl) in enumerate(SF_COINS):
+        y0 = ci * (len(SF_MODELS) + gap)
+        ax.text(-0.19, y0 + len(SF_MODELS) / 2 - 0.05, lbl, transform=xa_yd,
+                rotation=90, ha="center", va="center", fontsize=8,
+                fontweight="bold")
+        ax.plot([-0.172] * 2, [y0 + 0.1, y0 + len(SF_MODELS) - 0.2],
+                transform=xa_yd, color="#555", lw=0.6, clip_on=False)
+    for s in ax.spines.values():
+        s.set_visible(False)
+    sm = plt.cm.ScalarMappable(norm=norm, cmap=cmap)
+    cb = fig.colorbar(sm, ax=ax, fraction=0.03, pad=0.015, aspect=30)
+    cb.ax.yaxis.set_major_locator(FixedLocator([0.1, 0.3, 1, 3, 10]))
+    cb.ax.yaxis.set_minor_locator(NullLocator())
+    cb.ax.set_yticklabels(["0.1", "0.3", "1", "3", "10"])
+    cb.ax.tick_params(labelsize=6.5, length=2)
+    cb.outline.set_linewidth(0.4)
+    cb.set_label("relative error $|\\mathrm{sim}-\\mathrm{real}|\\,/\\,|\\mathrm{real}|$",
+                 fontsize=6.8)
+    fig.tight_layout(pad=0.3)
+    fig.savefig(os.path.join(FIGS, "fig_sf_assets.pdf"))
     plt.close(fig)
-    print("wrote fig_forest.pdf")
+    print("wrote fig_sf_assets.pdf")
 
 
 def parse_ladder(cal_lines, rollout="r1"):
@@ -242,33 +311,51 @@ def parse_ladder(cal_lines, rollout="r1"):
 
 
 def fig_ladder(D):
-    coins = [("btc", "BTC"), ("eth", "ETH"), ("sol", "SOL")]
-    fig, axes = plt.subplots(3, 1, figsize=(3.3, 2.7))
-    for ax, (dsn, ttl) in zip(axes, coins):
-        for tag, st, lbl in [
-                ("s2p2-s1", STYLE["s2p2"], "S2P2 (fails)"),
-                ("ss2p2-full-s1", STYLE["ss2p2-full"], "SS2P2 (verifies)")]:
-            arm = D[dsn].get(tag, {})
-            cal = arm.get("cal") or []
-            pts, target = parse_ladder(cal)
-            if not pts:
+    """Calibration probe ladders, one panel per decoder (seed-1 checkpoints).
+
+    y = probe rate / validation target, so all assets share one axis and the
+    target is the dotted line at 1 (the +-5% tolerance is too thin to draw on
+    a log axis). Colors follow the asset
+    (validated 3-slot categorical palette; marker shape is the secondary
+    encoding). Every probe is a marker; the line joins per-kappa means.
+    """
+    coins = [("btc", "BTC", "#2a78d6", "o"),
+             ("eth", "ETH", "#eb6834", "s"),
+             ("sol", "SOL", "#1baf7a", "^")]
+    panels = [("ss2p2-full-s1", "SS2P2 (verifies)"),
+              ("s2p2-s1", "S2P2 (fails)")]
+    fig, axes = plt.subplots(2, 1, figsize=(2.35, 2.75), sharex=True,
+                             sharey=True)
+    for ax, (tag, ttl) in zip(axes, panels):
+        ax.axhline(1.0, color="#52514e", lw=0.8, ls=":", zorder=0)
+        for dsn, lbl, col, mk in coins:
+            pts, target = parse_ladder(D[dsn].get(tag, {}).get("cal") or [])
+            if not pts or not target:
                 continue
-            pts.sort()
-            k = [p[0] for p in pts]; r = [p[1] for p in pts]
-            ax.plot(k, r, ms=4.5, ls="-", **{**st, "label": lbl})
-            if target:
-                tol = 0.05 * target
-                ax.axhspan(target - tol, target + tol, color="k", alpha=0.08, lw=0)
-                ax.axhline(target, color="k", lw=0.6, ls=":")
-        ax.set_title(ttl, fontsize=9, pad=2)
+            by_k = {}
+            for k, r in pts:
+                by_k.setdefault(k, []).append(r / target)
+            ks = sorted(by_k)
+            ax.plot(ks, [sum(by_k[k]) / len(by_k[k]) for k in ks], color=col,
+                    lw=1.1, zorder=2)
+            ax.plot([k for k, _ in pts], [r / target for _, r in pts], ls="none",
+                    marker=mk, ms=3.2, mfc=col, mec="white", mew=0.4,
+                    color=col, label=lbl, zorder=3)
+        ax.set_xscale("log")
         ax.set_yscale("log")
-        ax.grid(alpha=0.25, which="both", lw=0.4)
-        ax.tick_params(labelsize=8)
-    axes[-1].set_xlabel("rate-scale constant $\\kappa$")
-    for ax in axes:
-        ax.set_ylabel("rate (ev/s)")
-    axes[0].legend(frameon=False, loc="upper left", fontsize=7.5)
-    fig.tight_layout()
+        ax.set_title(ttl, fontsize=8, pad=2, loc="left")
+        ax.grid(alpha=0.25, which="major", lw=0.4)
+        ax.tick_params(labelsize=7)
+        for s in ("top", "right"):
+            ax.spines[s].set_visible(False)
+    axes[-1].set_xticks([0.25, 0.5, 1, 2, 4])
+    axes[-1].set_xticklabels(["0.25", "0.5", "1", "2", "4"])
+    axes[-1].set_xlabel("intensity multiplier $\\kappa$", fontsize=8)
+    fig.supylabel("probe rate / target", fontsize=8, x=0.02)
+    h, l = axes[1].get_legend_handles_labels()
+    fig.legend(h, l, loc="upper center", ncol=3, frameon=False, fontsize=7,
+               handletextpad=0.2, columnspacing=0.8, bbox_to_anchor=(0.55, 1.0))
+    fig.tight_layout(rect=(0.03, 0, 1, 0.93), h_pad=0.6)
     fig.savefig(os.path.join(FIGS, "fig_cal_ladder.pdf"))
     plt.close(fig)
     print("wrote fig_cal_ladder.pdf")
@@ -278,7 +365,7 @@ def main():
     os.makedirs(FIGS, exist_ok=True)
     D = json.load(open(os.path.join(DATA, "results.json")))
     fig_fano(D)
-    fig_forest(D)
+    fig_sf_assets(D)
     fig_ladder(D)
     hz_multi = {}
     for c, ttl in [("btc", "BTC"), ("eth", "ETH"), ("sol", "SOL")]:

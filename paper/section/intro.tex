@@ -1,66 +1,54 @@
 \section{Introduction}
 \label{sec:intro}
 
-The limit order book (LOB) is the core mechanism of electronic markets: a
-continuous-time stream of order placements, cancellations, and trades whose
-fine structure drives price discovery and liquidity. A generative model of
-this stream is asked two things. \emph{Prediction}: given the event history,
-score the time and type of the next event. \emph{Simulation}: roll the model
-forward freely, feeding its own samples back as history, and reproduce the
-stylized facts of real order flow: calibrated event rates, burst--lull
-clustering, heavy tails \citep{cont2001empirical}. The two are different questions: a score on the observed stream
-tests fidelity to one realization, whereas simulation tests whether the
-model has learned the process \citep{kumar2025f2sp}. Simulation is the
-harder task and, for downstream use (market-making world models, agent
-training, counterfactual analysis), the more valuable one
-\citep{mars2025,nagy2025lobbench}.
+A limit order book (LOB) evolves through a continuous-time stream of order
+placements, cancellations, and trades. A generative model of this stream
+serves two purposes. In \emph{prediction} it scores the time and type of
+the next event given the history. In \emph{simulation} it rolls forward on
+its own samples and should reproduce the stylized facts of real order
+flow: calibrated event rates, burst--lull clustering, and heavy tails
+\citep{cont2001empirical}. Scoring the observed stream tests fidelity to
+one realization. Simulation tests whether the model has learned the
+process \citep{kumar2025f2sp}, which is harder, and which is what
+market-making world models, agent training, and counterfactual analysis
+need \citep{mars2025,nagy2025lobbench}.
 
 Neural MTPPs \citep{du2016recurrent,Mei2017TheProcess,Shchur2021NeuralReview}
-excel at prediction, and the continuous-time state-space model \sppp{}
-\citep{chang2025ctssm} reports state-of-the-art held-out likelihood across
-standard event-sequence benchmarks, but only teacher-forced: the \sppp{}
-paper never rolls the model out. We evaluate our benchmark implementation
-of this decoder (a factorized, uncapped variant; see Background) and find
-it is not a usable simulator under our protocol. Two obstacles are
-responsible. \emph{First, instability}: the self-excitation that wins the
-one-step likelihood becomes a liability in closed loop. Each sampled
-event raises the intensity, which produces more events, and with no bound on
-the rate the roll-out drifts hot. \emph{Second, failed calibration}: the
-standard patch, rescaling the intensity until the simulated rate matches
-reality, fails exactly where it is needed most. Trained \spppu{} checkpoints
-respond so sharply to the rescaling constant that our procedure finds no
-multiplier passing verification; on one of our three assets, every \spppu{}
-checkpoint fails. The gap is concrete: the strongest predictors in our
-benchmark are unusable or unreliable in closed loop, while simple stable
-models simulate safely but predict poorly.
+predict well. The continuous-time state-space model \sppp{}
+\citep{chang2025ctssm} reports state-of-the-art held-out likelihood on
+standard event-sequence benchmarks, but only under teacher forcing. Under
+our protocol, our factorized, uncapped \spppu{} benchmark variant
+(Section~\ref{sec:background}) fails as a simulator in two ways. The first
+is instability. The self-excitation that wins one-step likelihood
+compounds in closed loop, where each sampled event raises the intensity,
+and with no rate bound the roll-outs drift hot. The second is failed
+calibration. The standard patch rescales the intensity to the real rate,
+and most \spppu{} checkpoints, including every one on one asset, respond
+so sharply to the rescaling that our procedure finds no multiplier that
+passes verification.
 
-\ssppp{} changes only the output heads. The stacked latent-linear-Hawkes
-state-space backbone is shared verbatim with our \spppu{} baseline
-(diagonal zero-order-hold dynamics, parallel-scan computability, LayerNorm'd
-stack output $h_t$); everything after $h_t$ is replaced, so differences
-against the uncapped baseline are attributable to the heads. Throughout,
-\emph{stable} means precisely this: the conditional intensity is globally
-bounded by an architectural constant, so the event count over any finite
-horizon is stochastically dominated by a homogeneous Poisson count and
-roll-outs cannot explode; the bound does not by itself guarantee
-stationarity, ergodicity, or realism, which are assessed empirically. Our
-contributions:
+\ssppp{} keeps our \spppu{} backbone and changes its heads and its
+training. Throughout, \emph{stable} means that the conditional intensity
+is globally bounded by an architectural constant, so finite-horizon event
+counts are stochastically dominated by homogeneous Poisson counts and
+roll-outs cannot explode. This implies neither stationarity, ergodicity,
+nor realism, which we assess empirically. Our contributions:
 \begin{enumerate}
-\item \textbf{The \ssppp{} head pair}: a softmin-bounded rate head whose
-  intensity has a hard closed-form ceiling (an exact dominating rate for
-  Ogata thinning) and whose one-sided cap leaves the low-rate regime nearly
-  untouched, times a soft-max mark head that cannot change the total rate
-  at a fixed state. Together they make the simulator globally rate-bounded
-  and finite-time non-explosive by construction.
-\item \textbf{Stable training and simulation}: Stateful (TBPTT) training
-  walks contiguous stretches of the stream so the model never trains in a
-  cold-start transient, and closed-loop roll-outs carry the packed decoder
-  state at constant cost per state update, mathematically equivalent to
-  encoding the full history. Training and simulation see the same regime.
-\item \textbf{Verified post-hoc mean-rate calibration}: The rate is exactly
-  linear in a learnable scale, the thinning ceiling scales with it, and
-  marks are untouched at a fixed state, so calibration is a one-dimensional
-  root-find that preserves the architectural bound; a mark-ratio-preserving
-  variant applies to every baseline, and every calibration must pass a
-  full-scale verification roll-out within a stated tolerance.
+\item \textbf{Stable-by-construction heads}: a softmin-bounded rate head
+  whose closed-form ceiling is an exact thinning bound, times a soft-max
+  mark head that is rate-neutral at a fixed state.
+\item \textbf{Carried-state training and simulation}: TBPTT on contiguous
+  windows reduces the cold-start mismatch with roll-outs, which carry the
+  state at $O(1)$ cost per arrival.
+\item \textbf{Verified post-hoc rate calibration}: a scalar root-find,
+  for any decoder, that preserves mark ratios per state, keeps
+  \ssppp's ceiling exact, and must pass a full-scale roll-out.
+\item \textbf{Wash-trading detection from the fitted compensator}: the
+  per-event and per-subset rescaled gaps of \ssppp{} carry a catalogue of
+  seven probabilistic queries, evaluated on the realized path together
+  with differential 3S statistics, and a 14-day Kraken study of ten pairs
+  screened as wash candidates and three controls recovers the planted
+  millisecond practices and surfaces periodic insert-then-own-fill
+  shapes, clocked volume bots and one-sided sweeps on the thin pairs
+  (Section~\ref{sec:appx-wash}).
 \end{enumerate}

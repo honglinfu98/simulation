@@ -2,114 +2,83 @@
 \label{sec:background}
 
 \paragraph{Marked temporal point processes.}
-An MTPP models a sequence $\mathcal{H}_T=\{(t_i,e_i)\}_{i=1}^{N_T}$ of events
-with times $t_i$ and types $e_i\in\mathcal{E}$, a finite set of atomic event
-types, through per-type conditional intensities $\lambda_e(t\mid\mathcal{H}_t)$. With total intensity $\lambda(t)=\sum_{e}\lambda_e(t)$ and mark
-distribution $p(e\mid t)=\lambda_e(t)/\lambda(t)$, the log-likelihood is
+An MTPP models a sequence of events $\mathcal{H}_T=\{(t_i,e_i)\}_{i=1}^{N_T}$,
+each with a time $t_i$ and a type $e_i\in\mathcal{E}$, through per-type
+conditional intensities $\lambda_e(t\mid\mathcal{H}_t)$. The total intensity
+is $\lambda(t)=\sum_{e}\lambda_e(t)$, the mark distribution is
+$p(e\mid t)=\lambda_e(t)/\lambda(t)$, and the compensator is $\Lambda$. The
+log-likelihood is
 \[
 \log\mathcal{L}
-=\sum_i \Bigl[\log\lambda(t_i)+\log p(e_i\mid t_i)\Bigr]
--\int_0^T\!\lambda(u\mid\mathcal{H}_u)\,du ,
+=\sum_i \Bigl[\log\lambda(t_i)+\log p(e_i\mid t_i)\Bigr]-\Lambda(T),
+\qquad
+\Lambda(t)=\int_0^t\!\lambda(u\mid\mathcal{H}_u)\,du .
 \]
-the integral being the compensator
-$\Lambda(t)=\int_0^t\lambda(u\mid\mathcal{H}_u)\,du$. Sampling uses Ogata
-thinning \citep{lewis1979thinning,ogata1981lewis}, which requires a
-dominating rate $\bar\lambda\ge\lambda(t)$; models exposing no practical
-dominating rate fall back on heuristic bound estimates that can bias
-samples. The \sppp{} authors avoid thinning for this very reason: its
-dominating-rate and sampling-boundary hyperparameters ``can exacerbate
-bias'' \citep{chang2025ctssm}. \ssppp's exact closed-form ceiling removes
-the objection.
+Ogata thinning \citep{lewis1979thinning,ogata1981lewis} needs a dominating
+rate $\bar\lambda\ge\lambda(t)$. The \sppp{} authors avoid thinning because
+its dominating-rate and sampling-boundary hyperparameters ``can exacerbate
+bias'' \citep{chang2025ctssm}. The exact ceiling of \ssppp{} removes that
+objection.
 
 \paragraph{The \sppp{} backbone.}
-\sppp{} \citep{chang2025ctssm} is a state-space point process: $L$ stacked
-latent-linear-Hawkes/SSM layers with diagonal state, ZOH-discretized between
-events and computable by parallel scan,
+\sppp{} \citep{chang2025ctssm} stacks $L$ latent-linear-Hawkes/SSM layers.
+Each layer has a diagonal state, is discretized between events by a
+zero-order hold (ZOH), and applies LayerNorm \citep{ba2016layernorm} after
+the residual connection:
 \[
 x^{(\ell)}_{t'}=\bar A^{(\ell)} x^{(\ell)}_{t}
 +(\bar A^{(\ell)}\!-\!I)\tilde B^{(\ell)} h^{(\ell-1)}
-\bigl[+\tilde E^{(\ell)}\alpha\ \text{at an event}\bigr],
+\bigl[+\tilde E^{(\ell)}\alpha\ \text{at an event}\bigr].
 \]
-with a post-norm residual readout (LayerNorm \citep{ba2016layernorm} after
-each layer's residual sum) producing the continuous-time hidden
-representation $h_t:=h^{(L)}(t)\in\mathbb{R}^{H}$. The published decoder
-reads \emph{per-type} intensities from $h_t$ through a linear projection
-followed by a scaled softplus with a learnable per-type sharpness,
-$\lambda_e=\mathrm{softplus}\bigl(\beta_e\,a_e\bigr)/\beta_e$ with
-$a=Wh_t+b$. Each $\beta_e$ reshapes the curvature near zero, but the map is
-asymptotically linear with unit slope, so the head carries no explicit
-output ceiling.
+The output is $h_t:=h^{(L)}(t)\in\mathbb{R}^{H}$. The published decoder
+reads $\lambda_e=\mathrm{softplus}(\beta_e a_e)/\beta_e$ with $a=Wh_t+b$, a
+learnable sharpness $\beta_e$, and unit asymptotic slope, so it has no
+explicit ceiling.
 
-Our experiments use a \emph{factorized, uncapped} benchmark variant of
-this decoder: a scalar total rate
-$\lambda=\mathrm{softplus}(w^{\!\top}h_t+b)$ on one half of $h_t$, a
-soft-max mark head on the other, built on our real-valued reimplementation
-of the backbone. The reimplementation keeps the published configuration's
-block structure (backward-ZOH input drive, input-dependent dynamics,
-post-norm GELU residual readout, event impulses, left-limit likelihood) and
-deviates in four respects: real diagonal states with log-spaced timescale
-initialization (vs.\ the complex DPLR spectrum); a learned skip projection
-(vs.\ identity residual with diagonal feedthrough); dynamics gates
-conditioned at each interval's end (vs.\ start); and between-event queries
-holding inter-layer inputs at last-event values. Our variant
-shares the published head's operative property, a softplus rate with no
-explicit ceiling, though its head is factorized rather than per-type.
-\ssppp{} keeps everything up to and including $h_t$ and changes only the
-heads, so \ssppp{}--\sppp{} differences are attributable to the head pair.
+Our benchmark variant, which we call \emph{factorized, uncapped}, is also
+free of a ceiling. It decodes a scalar total rate
+$\lambda=\mathrm{softplus}(w^{\!\top}h_t+b)$ from one half of $h_t$ and a
+soft-max mark head from the other. Its backbone is our reimplementation and
+keeps the published block structure (Appendix~\ref{appx:bg-backbone}). It
+differs from the published backbone in four choices. The diagonal states
+are real, with log-spaced timescale initialization, where the published
+model uses complex DPLR states. The skip connection is a learned
+projection, where the published model uses an identity residual with
+diagonal feedthrough. The dynamics gates are conditioned at the end of each
+interval rather than at its start. Between events, each layer holds its
+input from the layer below at the value it had at the last event.
+\ssppp{} keeps this backbone through $h_t$ and replaces only the heads. It
+is also the only model that trains with carried state
+(Section~\ref{sec:setup}).
 
-\paragraph{Neural TPPs for event streams.}
-Neural MTPPs learn history-dependent intensities with recurrent
-\citep{du2016recurrent,Mei2017TheProcess}, attention-based
-\citep{zhang2020self,zuo2020thp}, jump-diffusion \citep{zhang2024njdtpp}, and
-continuous-time state-space \citep{chang2025ctssm} encoders
-\citep[survey:][]{Shchur2021NeuralReview}. \citet{Shi2022StateSimulation}
-specialize neural Hawkes models to LOB streams and evaluate both prediction
-and simulation; the state-space line, however, is evaluated
-teacher-forced only, with state-of-the-art held-out likelihood but no
-roll-outs \citep{chang2025ctssm}.
-
-\paragraph{Hawkes modeling of order flow.}
-Parametric Hawkes processes are the classical LOB event model
-\citep{Hawkes1971,Hawkes2018HawkesReview,Jain2024LimitProcess,jain2024review},
-with state-dependent extensions
-\citep{Morariu-Patrichi2022State-dependentModelling}: exact stationarity
-certificates, limited expressiveness. \ssppp{} takes the complementary
-route: full neural expressiveness with a closed-form rate bound restoring
-non-explosiveness, the bound a modeling decision rather than a thinning
-device, one-sided so the quiet regime is left undistorted.
-
-\paragraph{Generative market simulators.}
-Return-level generators synthesize daily or hourly return series, one shot
-from noise or segment by segment \citep{huang2024ftsdiffusion}, and the
-crypto benchmark CTBench scores them by downstream trading utility rather
-than marginal similarity, with order-book data excluded by design
-\citep{ang2026ctbench}. Returns are bounded and stationary, so these models
-never meet the intensity feedback that governs event-level simulation,
-though stylized-fact audits still find that off-the-shelf diffusion and
-GAN generators underestimate kurtosis \citep{soun2026stable}.
-Event-level order-flow generators span GANs
-\citep{li2020stockgan,coletta2021lobgan,coletta2022worldagent}, token-level
+\paragraph{Related work.}
+Neural MTPPs encode history with recurrent networks
+\citep{du2016recurrent,Mei2017TheProcess}, attention
+\citep{zhang2020self,zuo2020thp}, jump diffusions
+\citep{zhang2024njdtpp}, and state-space models
+\citep{chang2025ctssm} \citep[survey:][]{Shchur2021NeuralReview}.
+\citet{Shi2022StateSimulation} evaluate neural Hawkes models of the LOB on
+both prediction and simulation. Parametric order-flow Hawkes models
+\citep{Hawkes1971,Hawkes2018HawkesReview,Jain2024LimitProcess,jain2024review}
+and their state-dependent extensions
+\citep{Morariu-Patrichi2022State-dependentModelling} come with exact
+stationarity certificates but limited expressiveness. \ssppp{} keeps the
+expressiveness of a neural encoder and restores non-explosiveness through a
+closed-form rate bound. Work at the level of returns
+\citep{huang2024ftsdiffusion,ang2026ctbench,soun2026stable} concerns
+bounded, stationary returns and has no intensity feedback. Event-level
+generators include GANs
+\citep{li2020stockgan,coletta2021lobgan,coletta2022worldagent},
 autoregressive state-space models \citep{nagy2023lobs5}, diffusion-guided
-agents \citep{huang2026diga}, and foundation-model-scale transformers
-\citep{mars2025,sood2026tradefm}; agent-based simulators
-\citep{byrd2020abides,frey2023jaxlob} remain the RL workhorse. MarS, the
-closest in ambition, tokenizes inter-order intervals into 16 bins, so it
-has no conditional intensity and no notion of a rate bound. It validates
-roll-outs only over anchored horizons of 5--25 minutes re-seeded from real
-orders and reports no event-rate diagnostic, and its authors note that
-stylized facts alone do not certify simulation quality \citep{mars2025}.
-
-\paragraph{Evaluating simulators.}
-Order-flow generators are scored on distributional realism: stylized facts
-\citep{cont2001empirical,vyetrenko2020getreal} and the KS/Wasserstein suites
-of LOB-Bench \citep{nagy2025lobbench}, whose authors report error
-accumulation over long roll-outs. \citet{kumar2025f2sp} make the general
-point for stochastic systems: any metric scored on a single observed path,
-likelihood included, tests fidelity to a realization rather than to the
-process, and because a proper score rewards sharpness, calibration should
-be checked first as a separate gate. Our verified mean-rate calibration and
-stylized-fact battery play that role for closed-loop event streams. \ssppp{}
-thus differs from the simulators above on two counts: one likelihood-based
-model is held to \emph{both} prediction and closed-loop realism, and the
-simulated mean rate is calibrated and checked by a full-scale verification
-roll-out, a closed-loop test none of them reports.
+agents \citep{huang2026diga}, foundation-scale transformers
+\citep{mars2025,sood2026tradefm}, and agent-based simulators
+\citep{byrd2020abides,frey2023jaxlob}. The closest of these in ambition,
+MarS, tokenizes inter-order intervals, so it has neither a conditional
+intensity nor a rate bound (Appendix~\ref{appx:bg-related}). Simulators are
+scored on stylized facts \citep{cont2001empirical,vyetrenko2020getreal} and
+on the KS and Wasserstein suites of LOB-Bench, whose authors report that
+errors accumulate over long roll-outs \citep{nagy2025lobbench};
+\citet{kumar2025f2sp} argue that calibration should be checked first and
+separately. We hold one likelihood-based model to both prediction and
+closed-loop realism, and, unlike these simulators, we verify its calibrated
+mean rate with a full-scale roll-out.
