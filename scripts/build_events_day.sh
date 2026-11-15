@@ -43,10 +43,11 @@ export PYTHONPATH="$REPO"
 export PYTHONUNBUFFERED=1
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 
-DAY=$(printf "2026-01-%02d" "$SGE_TASK_ID")
+MONTH="${MONTH:-2026-01}"   # YYYY-MM; array task id = day of month
+DAY=$(printf "%s-%02d" "$MONTH" "$SGE_TASK_ID")
 BASE=/SAN/medic/TFOW/data
-RAW=$BASE/full_order_book/$VENUE/spot/$SYMBOL/2026-01/full_order_book_${VENUE}_spot_${SYMBOL}_${DAY}.csv.gz
-TRD=$BASE/trades/$VENUE/spot/$SYMBOL/2026-01/trades_${VENUE}_spot_${SYMBOL}_${DAY}.csv.gz
+RAW=$BASE/full_order_book/$VENUE/spot/$SYMBOL/$MONTH/full_order_book_${VENUE}_spot_${SYMBOL}_${DAY}.csv.gz
+TRD=$BASE/trades/$VENUE/spot/$SYMBOL/$MONTH/trades_${VENUE}_spot_${SYMBOL}_${DAY}.csv.gz
 OUTDIR=$BASE/events/$OUTSET
 OUT=$OUTDIR/events_${VENUE}_${SYMBOL}_${DAY}.jsonl.gz
 mkdir -p "$OUTDIR"

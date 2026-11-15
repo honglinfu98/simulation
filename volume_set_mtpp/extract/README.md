@@ -1,7 +1,12 @@
 # `extract/` — raw market-data extraction (cluster-only)
 
 This stage downloads raw limit-order-book snapshots and trades from the data
-provider (Kaiko via Google Cloud Storage) into the local/cluster `data/` tree.
+provider, **Cloudburst** (https://burst.cloud), into the local/cluster `data/`
+tree. Cloudburst delivers Kaiko-originated order books and trades through a
+Google Cloud Storage bucket (`gs://kaiko-delivery-cloudburst`, laid out as
+`<data_type>/<exchange>/spot/...`); the service-account JSON that grants access
+lives only on the cluster at `~/volume-set-mtpp/credentials.json`, and the
+mirroring job is `~/volume-set-mtpp/mirror_gcs_hpc.sh`.
 The downstream `process/` stage turns those raw files into the 62-channel event
 JSONL the models train on.
 
@@ -11,7 +16,7 @@ The production extractors run **only on the UCL HPC cluster**, against
 `/SAN/medic/TFOW/...`, and require provider credentials that must **never** be
 committed:
 
-- `GOOGLE_APPLICATION_CREDENTIALS` — path to a GCS service-account JSON, or
+- `GOOGLE_APPLICATION_CREDENTIALS` — path to the Cloudburst GCS service-account JSON, or
 - `KAIKO_API_KEY` — Kaiko REST API key.
 
 The modules here (`download_orderbook.py`, `download_trades.py`) are thin,

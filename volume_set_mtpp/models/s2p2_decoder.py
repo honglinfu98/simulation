@@ -375,9 +375,16 @@ class S2P2SetDecoder(nn.Module):
             helds = [packed[:, (L+j)*H:(L+j+1)*H] for j in range(L - 1)]
             zero_u0 = packed.new_zeros((packed.shape[0], self.channel_embedding_size))
             u_new = zero_u0
+            # consistent_query_path (opt-in, default False): drive layer l>0
+            # with the lower layer's FRESH evolved output u_new (the training
+            # semantics) instead of the packed pre-impulse hold from the
+            # previous event. Off by default so locked checkpoints and paper
+            # numbers are untouched; the wash-trading arm switches it on.
+            consistent = bool(getattr(self, "consistent_query_path", False))
             for layer in range(L):
                 u_held = zero_u0 if layer == 0 else helds[layer - 1]
-                x_tau = self._evolve_layer(xs[layer], u_held, dt, layer)
+                u_in = u_new if (consistent and layer > 0) else u_held
+                x_tau = self._evolve_layer(xs[layer], u_in, dt, layer)
                 u_new = self._layer_output(x_tau, u_new, layer)
             return u_new.reshape(B, M, -1)
         layer = self.num_layers - 1
