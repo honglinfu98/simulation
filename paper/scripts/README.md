@@ -31,6 +31,7 @@ cd paper && pdflatex main && bibtex main && pdflatex main && pdflatex main
 | `probe_hazard.py` | final_v2 checkpoints + Gemini test data | `data/hazard_profiles.json` |
 | `make_tables.py` | `data/results.json` | `tables/tab_gemini_prediction.tex`, `tab_gemini_sf.tex`, `tab_multiasset_prediction.tex`, `tab_multiasset_sf.tex`, `tab_calibration_outcomes.tex` |
 | `make_plots.py` | both data files + `data/sf_facts_<coin>.json` | `figs/fig_hazard_profile.pdf`, `fig_fano_scale.pdf`, `fig_sf_assets.pdf` (per-asset stylized-fact heatmap, Figure 3), `fig_cal_ladder.pdf` |
+| `make_event_construction_figure.py` | none (seven example updates, checked against the event constructor at `k_levels = 2`) | `figs/fig_event_construction.pdf`, `.png`: the event-construction schematic for the 68-type vocabulary (the 62-type schematic `figs/event_construction.png` was drawn by hand) |
 
 ## Statistical conventions (enforced in make_tables.py; match scripts/final_report.py)
 

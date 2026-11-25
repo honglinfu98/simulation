@@ -26,7 +26,8 @@ except ImportError:
     SummaryWriter = None
 
 from volume_set_mtpp.models.volume_set_mtpp import VolumeSetMTPP, create_volume_set_mtpp
-from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders
+from volume_set_mtpp.training.data_loader import (
+    create_bfnx_dataloaders, ZoneStreamLoader, scored_type_fraction)
 
 
 def get_device(device_type: str = 'auto') -> torch.device:
@@ -151,6 +152,9 @@ def train_epoch_tbptt(model, train_loader, optimizer, device, epoch, writer=None
     dec = model.decoder
     L, H = dec.num_layers, dec.recurrent_hidden_size
     init = dec.init_state.detach()                        # [L, H] learned cold-start state
+    # decoders with extra recurrent state after the layer states (the
+    # interference channel's [Z | D]) carry it too; it cold-starts at zero.
+    E = int(getattr(dec, 'carry_extra_dim', 0))
     carried = None                                        # [B, L, H]
     total_loss = 0.0
     n_batches = 0
@@ -159,7 +163,13 @@ def train_epoch_tbptt(model, train_loader, optimizer, device, epoch, writer=None
     for batch_idx, batch in enumerate(pbar):
         reset = batch.pop("reset_mask").to(device)
         b = int(reset.shape[0])
-        if getattr(dec, 'is_lgm', False):
+        if E > 0:
+            init_row = torch.cat([init.reshape(-1), init.new_zeros(E)]).to(device)     # [L*H + E]
+            if carried is None:
+                carried = init_row.unsqueeze(0).expand(b, -1).clone()
+            old = carried.clone()
+            old[reset] = init_row
+        elif getattr(dec, 'is_lgm', False):
             # ground resets to its STATIONARY MEAN, not zero (recomputed per
             # batch: the learned decays drift during training)
             init_row = torch.cat([init.reshape(-1),
@@ -197,7 +207,9 @@ def train_epoch_tbptt(model, train_loader, optimizer, device, epoch, writer=None
         # recomputed by the next window's event pass; see ARCHITECTURE.md).
         # LGM additionally carries its M ground accumulators: [B, L*H + M].
         packed = model._last_final_state
-        if getattr(dec, 'is_lgm', False):
+        if E > 0:
+            carried = torch.cat([packed[:, :L * H], packed[:, -E:]], dim=1)
+        elif getattr(dec, 'is_lgm', False):
             carried = torch.cat([packed[:, :L * H], packed[:, -dec.M:]], dim=1)
         else:
             carried = packed[:, :L * H].reshape(b, L, H)
@@ -240,7 +252,103 @@ def evaluate(model, val_loader, device, epoch, writer=None, loss_writer=None):
     return avg_loss
 
 
-def main():
+def evaluate_stateful(model, stream_loader, device, epoch, writer=None, loss_writer=None, tag='Val'):
+    """Validation with CARRIED state: one lane per split zone, walked in
+    stream order, so the only cold starts are the zone beginnings.
+
+    Cold-starting every ~25 s window (the plain `evaluate`) never lets state
+    with a memory of tens or hundreds of seconds fill, so it scores a
+    different model from the one that is simulated and biases checkpoint
+    selection against slow memory.  Returns the mean per-window loss (same
+    quantity as the TBPTT training loss).  For the interference decoder it
+    also prints the channel diagnostics on this split.
+    """
+    model.eval()
+    dec = model.decoder
+    if getattr(dec, 'is_lgm', False) or not hasattr(dec, 'init_state'):
+        raise SystemExit('--stateful-val supports the S2P2 / SS2P2 family only')
+    L, H = dec.num_layers, dec.recurrent_hidden_size
+    E = int(getattr(dec, 'carry_extra_dim', 0))
+    init = dec.init_state.detach().reshape(-1)
+    init_row = torch.cat([init, init.new_zeros(E)]).to(device)            # [L*H + E]
+    carried = init_row.unsqueeze(0).repeat(len(stream_loader.lanes), 1)   # one row per zone
+    collect = hasattr(dec, 'reset_stats')
+    if collect:
+        dec.reset_stats()
+        dec.collect_stats = True
+    total, n_win = 0.0, 0
+    try:
+        with torch.no_grad():
+            for batch_idx, batch in enumerate(stream_loader):
+                lanes = batch.pop('lane_ids').to(device)
+                reset = batch.pop('reset_mask').to(device)
+                old = carried[lanes].clone()
+                old[reset] = init_row
+                loss, _ = model.compute_loss(
+                    batch, device, old_states=(old if E > 0 else old.reshape(-1, L, H)))
+                if not torch.isfinite(loss):
+                    raise RuntimeError(f"Non-finite {tag} loss at epoch {epoch} batch {batch_idx}")
+                packed = model._last_final_state
+                carried[lanes] = (torch.cat([packed[:, :L * H], packed[:, -E:]], dim=1)
+                                  if E > 0 else packed[:, :L * H])
+                if collect:
+                    dec.accumulate_head_stats(model._last_event_states)
+                total += float(loss.item()) * int(lanes.numel())
+                n_win += int(lanes.numel())
+                if loss_writer:
+                    loss_writer.writerow({'split': f'{tag.lower()}_batch', 'epoch': epoch, 'batch': batch_idx,
+                                          'global_step': epoch * len(stream_loader) + batch_idx,
+                                          'loss': float(loss.item())})
+    finally:
+        if collect:
+            dec.collect_stats = False
+    avg_loss = total / max(n_win, 1)
+    if writer:
+        writer.add_scalar(f'{tag}/Loss', avg_loss, epoch)
+    if collect:
+        print(f"CHANNEL[{tag} epoch {epoch}] " + json.dumps(_round_floats(dec.stats_summary())), flush=True)
+    return avg_loss
+
+
+def _round_floats(obj, nd=5):
+    if isinstance(obj, float):
+        return float(f"{obj:.{nd}g}")
+    if isinstance(obj, dict):
+        return {k: _round_floats(v, nd) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_round_floats(v, nd) for v in obj]
+    return obj
+
+
+# Arguments whose default depends on the decoder; the parser leaves them at None.
+INTF_DEFAULTS = {'compensator': 'quadrature', 'count_untyped': True, 'ss2p2_wnorm_cap': 14.0}
+BASE_DEFAULTS = {'compensator': 'endpoint', 'count_untyped': False, 'ss2p2_wnorm_cap': 6.0}
+
+
+def resolve_decoder_defaults(args):
+    """Fill the arguments whose default depends on the decoder.
+
+    --decoder-type ss2p2i takes the likelihood and the cap of the interference
+    method: per-gap quadrature compensator, log lambda summed over every
+    arrival (typed or not), z_max = 14.  Every other decoder keeps the endpoint
+    rule, typed arrivals only and cap 6.0.  A value given on the command line
+    is kept.  With --mc-compensator the per-gap rule is not switched on (the
+    two cannot be combined).
+
+    Returns the names of the arguments that were filled.
+    """
+    table = dict(INTF_DEFAULTS if args.decoder_type == 'ss2p2i' else BASE_DEFAULTS)
+    if getattr(args, 'mc_compensator', False):
+        table['compensator'] = 'endpoint'
+    filled = []
+    for name, value in table.items():
+        if getattr(args, name, None) is None:
+            setattr(args, name, value)
+            filled.append(name)
+    return filled
+
+
+def build_parser():
     parser = argparse.ArgumentParser(description='Train Volume-Set MTPP on BFNX data')
 
     # Data arguments
@@ -252,6 +360,16 @@ def main():
                         help='Directory for tensorized BFNX cache; default is DATA_DIR/.tensor_cache')
     parser.add_argument('--rebuild-cache', action='store_true',
                         help='Force rebuild of tensorized BFNX cache from JSONL')
+    parser.add_argument('--split-mode', choices=['intraday', 'day'], default='intraday',
+                        help='intraday = every file cut 70/15/15 (original protocol); '
+                             'day = whole files (UTC days) per split in chronological order')
+    parser.add_argument('--split-days', type=str, default='',
+                        help="for --split-mode day: 'n_train,n_val,n_test' whole days, e.g. 31,7,7; "
+                             'must add up to the number of files selected')
+    parser.add_argument('--event-schema', type=int, choices=[62, 68], default=None,
+                        help='event vocabulary: 68 = top-10 types plus LO/CO/IS out-of-K per side '
+                             '(needs events built with out-of-K LO/CO); 62 = top-10 types only. '
+                             'Default: $BFNX_EVENT_SCHEMA, else 68')
 
     # Model arguments
     parser.add_argument('--channel-emb-size', type=int, default=64,
@@ -377,8 +495,35 @@ def main():
     parser.add_argument('--lgm-typed-kicks', action='store_true',
                         help='Per-channel ground kick weights w_k (Konark-style typed excitation); '
                              'n = E[w] sum a/beta under the running mark frequencies')
+    parser.add_argument('--intf-mode', choices=['full', 'self'], default='full',
+                        help='--decoder-type ss2p2i: full = the rate reads ||Z||^2 (self + cross '
+                             'terms); self = the twin, self terms only (sum_r D_r)')
+    parser.add_argument('--intf-memories', type=str, default='2,20,200',
+                        help='--decoder-type ss2p2i: channel memories 1/omega_r in seconds (fixed)')
+    parser.add_argument('--intf-q0', type=float, default=0.06,
+                        help='--decoder-type ss2p2i: starting size E[q] of the channel (Eq. 12)')
+    parser.add_argument('--compensator', choices=['endpoint', 'quadrature'], default=None,
+                        help='endpoint = lambda(t_i^-) * dt_i (original); quadrature = per-gap '
+                             'Gauss-Legendre on log-spaced nodes (SS2P2 family). '
+                             'Default: quadrature for ss2p2i, endpoint otherwise')
+    parser.add_argument('--quad-nodes', type=int, default=8,
+                        help='quadrature nodes per gap in training')
+    parser.add_argument('--quad-nodes-eval', type=int, default=32,
+                        help='quadrature nodes per gap in evaluation (model.eval())')
+    parser.add_argument('--consistent-query', action='store_true',
+                        help='S2P2 family: between events, drive upper layers with the fresh lower '
+                             'output (the event-time semantics) instead of the hold from the last '
+                             'event. Always on for ss2p2i.')
+    parser.add_argument('--stateful-val', action='store_true',
+                        help='validate and test with carried state: one lane per split zone, cold '
+                             'starts only at zone beginnings (needs --tbptt windows, stride = seq)')
+    parser.add_argument('--count-untyped', dest='count_untyped', action='store_true', default=None,
+                        help='sum log lambda over every arrival, including records with no in-'
+                             'vocabulary event. Default: on for ss2p2i, off otherwise')
+    parser.add_argument('--no-count-untyped', dest='count_untyped', action='store_false', default=None,
+                        help='sum log lambda over typed arrivals only')
     parser.add_argument('--decoder-type',
-                        choices=['hawkes', 'rmtpp', 's2p2', 'ss2p2', 'lgm', 'lstm', 'sahp', 'ct-lstm', 'pct-lstm', 'pct-s2p2', 'dec-s2p2', 'mex-s2p2', 'ptp-s2p2', 's2p2-pub'],
+                        choices=['hawkes', 'rmtpp', 's2p2', 'ss2p2', 'ss2p2i', 'lgm', 'lstm', 'sahp', 'ct-lstm', 'pct-lstm', 'pct-s2p2', 'dec-s2p2', 'mex-s2p2', 'ptp-s2p2', 's2p2-pub'],
                         default='hawkes',
                         help='Decoder/backbone: SS2P2 (ours), or baselines: S2P2 diagonal SSM, '
                              'faithful published S2P2 (s2p2-pub: complex DPLR, per-type '
@@ -409,9 +554,10 @@ def main():
                         help='Dropout in S2P2 residual blocks')
     parser.add_argument('--no-s2p2-input-dependent-dynamics', action='store_true',
                         help='Disable input-dependent S2P2 decay gates')
-    parser.add_argument('--ss2p2-wnorm-cap', type=float, default=6.0,
+    parser.add_argument('--ss2p2-wnorm-cap', type=float, default=None,
                         help='SS2P2 G1 rate: l1 cap on the readout weight ||w||_1; '
-                             'sets the two-sided bound lambda in (softplus(b-cap), softplus(b+cap))')
+                             'sets the two-sided bound lambda in (softplus(b-cap), softplus(b+cap)). '
+                             'Default: 14.0 for ss2p2i, 6.0 otherwise')
     parser.add_argument('--ss2p2-mark-hidden', type=int, default=0,
                         help='SS2P2 rate-neutral mark MLP hidden size (0 = recurrent hidden)')
 
@@ -450,7 +596,15 @@ def main():
     parser.add_argument('--log-dir', type=str, default='logs/bfnx',
                         help='Tensorboard log directory')
 
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
+    filled = resolve_decoder_defaults(args)
+    if args.decoder_type == 'ss2p2i':
+        print(f"ss2p2i settings: compensator={args.compensator}, count_untyped={args.count_untyped}, "
+              f"z_max={args.ss2p2_wnorm_cap} (decoder defaults used for: {', '.join(filled) or 'none'})")
 
     # Set random seeds for reproducibility
     torch.manual_seed(args.seed)
@@ -505,6 +659,8 @@ def main():
         'lgm_typed_kicks': args.lgm_typed_kicks,
         'lgm_gate_max': args.lgm_gate_max,
         'tbptt': args.tbptt,
+        'split_mode': args.split_mode,
+        'split_days': args.split_days,
         's2p2_readout': args.s2p2_readout,
         's2p2_layers': args.s2p2_layers,
         's2p2_dropout': args.s2p2_dropout,
@@ -524,6 +680,15 @@ def main():
         'mark_head': args.mark_head,
         'mc_compensator': args.mc_compensator,
         'mc_samples': args.mc_samples,
+        'quad_compensator': (args.compensator == 'quadrature'),
+        'quad_nodes': args.quad_nodes,
+        'quad_nodes_eval': args.quad_nodes_eval,
+        's2p2_consistent_query': bool(args.consistent_query or args.decoder_type == 'ss2p2i'),
+        'stateful_val': args.stateful_val,
+        'count_untyped_arrivals': args.count_untyped,
+        'intf_mode': args.intf_mode,
+        'intf_memories': [float(x) for x in str(args.intf_memories).split(',')],
+        'intf_q0': args.intf_q0,
         'potential_head': args.potential_head,
         'trust_region_cap': args.trust_region_cap,
         'trust_region_k': args.trust_region_k,
@@ -560,8 +725,16 @@ def main():
         num_workers=(args.num_workers if args.num_workers is not None else (2 if device.type != 'cpu' else 0)),
         cache_dir=args.cache_dir,
         rebuild_cache=args.rebuild_cache,
-        stateful_train=args.tbptt
+        stateful_train=args.tbptt,
+        split_mode=args.split_mode,
+        split_days=args.split_days,
+        event_schema=args.event_schema,
     )
+    # The vocabulary the data came in (68 or 62 types).  Evaluators read it
+    # from the checkpoint config (resolve_split) to load the same one.
+    config['event_schema'] = int(event_mapping.num_events)
+    with open(config_path, 'w') as f:      # re-save: config.json was written pre-loaders
+        json.dump(config, f, indent=2)
 
     print(f"\nDataset Statistics:")
     print(f"  Number of event types: {event_mapping.num_events}")
@@ -579,6 +752,29 @@ def main():
         with open(config_path, 'w') as f:      # re-save: config.json was written pre-loaders
             json.dump(config, f, indent=2)
         print(f"Target rate measured from TRAIN split: {args.target_rate:.4f} ev/s")
+
+    # Interference channel: type signs from the vocabulary, and the fraction of
+    # TRAIN arrivals whose scored type is signed (rho in Eq. 12) -- both fix
+    # the amplitude scale alpha_r, and both are saved with the checkpoint.
+    if args.decoder_type == 'ss2p2i':
+        from volume_set_mtpp.models.ss2p2i_decoder import price_direction_signs, init_amplitude_scale
+        names = [event_mapping.idx_to_event[i] for i in range(event_mapping.num_events)]
+        signs = price_direction_signs(names)
+        ds = getattr(train_loader, 'dataset', None)
+        if ds is None or not hasattr(ds, 'zones'):
+            raise SystemExit('--decoder-type ss2p2i needs the train dataset to expose its zones')
+        rho = scored_type_fraction(ds, signs != 0)
+        if rho <= 0:
+            raise SystemExit('no signed (MO / IS) scored type in the train split; cannot scale the channel')
+        config['intf_type_signs'] = signs.tolist()
+        config['intf_signed_fraction'] = rho
+        alpha = init_amplitude_scale(config['intf_memories'], args.intf_q0, rho, args.target_rate)
+        config['intf_alpha_init'] = alpha.tolist()
+        with open(config_path, 'w') as f:
+            json.dump(config, f, indent=2)
+        print(f"Interference channel: mode={args.intf_mode} memories={config['intf_memories']} s "
+              f"q0={args.intf_q0} signed scored fraction rho={rho:.4f} (TRAIN split) "
+              f"alpha={[round(a, 5) for a in alpha.tolist()]}")
 
     # Create model
     print("\nCreating model...")
@@ -651,6 +847,23 @@ def main():
     loss_writer = csv.DictWriter(loss_history_file, fieldnames=['split', 'epoch', 'batch', 'global_step', 'loss'])
     loss_writer.writeheader()
 
+    # Stateful validation / test: one lane per split zone, state carried.
+    val_stream = test_stream = None
+    if args.stateful_val:
+        if not args.tbptt:
+            raise SystemExit('--stateful-val needs --tbptt (non-overlapping windows, stride = seq-length)')
+        val_stream = ZoneStreamLoader(val_loader.dataset)
+        test_stream = ZoneStreamLoader(test_loader.dataset)
+        print(f"Stateful validation: {len(val_stream.lanes)} zones, {val_stream.n_windows} windows, "
+              f"{len(val_stream)} steps (test: {test_stream.n_windows} windows)")
+    if getattr(model, 'quad_compensator', False):
+        print(f"Compensator: per-gap quadrature, {model.quad_nodes} log-spaced Gauss-Legendre nodes "
+              f"in training, {model.quad_nodes_eval} in evaluation")
+    if hasattr(model.decoder, 'rate_bounds') and not getattr(model.decoder, 'is_lgm', False):
+        print(f"Rate ceiling at init: {model.decoder.rate_bounds()[1]:.2f} ev/s "
+              f"(z_max={getattr(model.decoder, 'wnorm_cap', float('nan'))}, "
+              f"consistent query path={bool(getattr(model.decoder, 'consistent_query_path', False))})")
+
     # Training loop
     print("\nStarting training...")
     best_val_loss = float('inf')
@@ -661,14 +874,21 @@ def main():
         print(f"{'=' * 50}")
 
         # Train
+        t_epoch = time.time()
         train_fn = train_epoch_tbptt if args.tbptt else train_epoch
         train_loss = train_fn(model, train_loader, optimizer, device, epoch, writer, loss_writer)
         loss_writer.writerow({'split': 'train_epoch', 'epoch': epoch, 'batch': -1, 'global_step': epoch, 'loss': float(train_loss)})
         loss_history_file.flush()
-        print(f"Average train loss: {train_loss:.4f}")
+        print(f"Average train loss: {train_loss:.4f}  ({time.time() - t_epoch:.0f}s, "
+              f"{(time.time() - t_epoch) / max(len(train_loader), 1):.2f}s/step)", flush=True)
 
         # Validate
-        val_loss = evaluate(model, val_loader, device, epoch, writer, loss_writer)
+        t_val = time.time()
+        if val_stream is not None:
+            val_loss = evaluate_stateful(model, val_stream, device, epoch, writer, loss_writer, tag='Val')
+            print(f"Stateful validation took {time.time() - t_val:.0f}s", flush=True)
+        else:
+            val_loss = evaluate(model, val_loader, device, epoch, writer, loss_writer)
         loss_writer.writerow({'split': 'val_epoch', 'epoch': epoch, 'batch': -1, 'global_step': epoch, 'loss': float(val_loss)})
         loss_history_file.flush()
         print(f"Average validation loss: {val_loss:.4f}")
@@ -721,7 +941,11 @@ def main():
             checkpoint = torch.load(best_path, map_location=device, weights_only=False)
             model.load_state_dict(checkpoint['model_state_dict'])
 
-            test_loss = evaluate(model, test_loader, device, epoch=0, loss_writer=loss_writer)
+            if test_stream is not None:
+                test_loss = evaluate_stateful(model, test_stream, device, epoch=0,
+                                              loss_writer=loss_writer, tag='Test')
+            else:
+                test_loss = evaluate(model, test_loader, device, epoch=0, loss_writer=loss_writer)
             loss_history_file.flush()
             print(f"Test loss: {test_loss:.4f}")
 

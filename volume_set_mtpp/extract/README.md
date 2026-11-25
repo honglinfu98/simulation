@@ -7,8 +7,8 @@ Google Cloud Storage bucket (`gs://kaiko-delivery-cloudburst`, laid out as
 `<data_type>/<exchange>/spot/...`); the service-account JSON that grants access
 lives only on the cluster at `~/volume-set-mtpp/credentials.json`, and the
 mirroring job is `~/volume-set-mtpp/mirror_gcs_hpc.sh`.
-The downstream `process/` stage turns those raw files into the 62-channel event
-JSONL the models train on.
+The downstream `process/` stage turns those raw files into the event JSONL the
+models train on (68-type vocabulary; see `docs/RUNBOOK.md`).
 
 ## Why these are stubs
 

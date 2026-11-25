@@ -16,39 +16,54 @@ need \citep{mars2025,nagy2025lobbench}.
 Neural MTPPs \citep{du2016recurrent,Mei2017TheProcess,Shchur2021NeuralReview}
 predict well. The continuous-time state-space model \sppp{}
 \citep{chang2025ctssm} reports state-of-the-art held-out likelihood on
-standard event-sequence benchmarks, but only under teacher forcing. Under
-our protocol, our factorized, uncapped \spppu{} benchmark variant
-(Section~\ref{sec:background}) fails as a simulator in two ways. The first
-is instability. The self-excitation that wins one-step likelihood
-compounds in closed loop, where each sampled event raises the intensity,
-and with no rate bound the roll-outs drift hot. The second is failed
-calibration. The standard patch rescales the intensity to the real rate,
-and most \spppu{} checkpoints, including every one on one asset, respond
-so sharply to the rescaling that our procedure finds no multiplier that
-passes verification.
+standard event-sequence benchmarks, but only under teacher forcing. Three
+obstacles separate such a model from a simulator. Its intensity has no
+closed-form bound, so roll-outs can drift hot and thinning has no exact
+dominating rate. Its likelihood is trained with an approximate
+compensator, and in our earlier implementation the intensity that scored
+an arrival was not the one that a sampler read just before it, so the
+function that was fitted was not the function that was sampled. And its
+rate reads a monotone summary of past activity, which can say that
+more recent events mean a higher rate but not that one-sided flow excites
+the market while balanced flow does not.
 
-\ssppp{} keeps our \spppu{} backbone and changes its heads and its
-training. Throughout, \emph{stable} means that the conditional intensity
-is globally bounded by an architectural constant, so finite-horizon event
-counts are stochastically dominated by homogeneous Poisson counts and
-roll-outs cannot explode. This implies neither stationarity, ergodicity,
-nor realism, which we assess empirically. Our contributions:
-\begin{enumerate}
-\item \textbf{Stable-by-construction heads}: a softmin-bounded rate head
-  whose closed-form ceiling is an exact thinning bound, times a soft-max
-  mark head that is rate-neutral at a fixed state.
-\item \textbf{Carried-state training and simulation}: TBPTT on contiguous
-  windows reduces the cold-start mismatch with roll-outs, which carry the
-  state at $O(1)$ cost per arrival.
-\item \textbf{Verified post-hoc rate calibration}: a scalar root-find,
-  for any decoder, that preserves mark ratios per state, keeps
-  \ssppp's ceiling exact, and must pass a full-scale roll-out.
-\item \textbf{Wash-trading detection from the fitted compensator}: the
-  per-event and per-subset rescaled gaps of \ssppp{} carry a catalogue of
-  seven probabilistic queries, evaluated on the realized path together
-  with differential 3S statistics, and a 14-day Kraken study of ten pairs
-  screened as wash candidates and three controls recovers the planted
-  millisecond practices and surfaces periodic insert-then-own-fill
-  shapes, clocked volume bots and one-sided sweeps on the thin pairs
-  (Section~\ref{sec:appx-wash}).
+\ssppp{} addresses the three in one decoder. Throughout, \emph{stable}
+means that the conditional intensity is globally bounded by an
+architectural constant, so finite-horizon event counts are stochastically
+dominated by homogeneous Poisson counts and roll-outs cannot explode. This
+implies neither stationarity, ergodicity, nor realism, which we assess
+empirically. Our contributions:
+\begin{enumerate}\setlength\itemsep{1pt}
+\item \textbf{A bounded rate head with an interference channel}
+  (Section~\ref{subsec:model}). A softmin cap gives a closed-form ceiling
+  that holds for every state and every weight but one scale. Inside the
+  cap, arrivals deposit signed, learned amplitudes into a linear state and
+  the rate reads its square, so same-direction arrivals reinforce and
+  opposite ones cancel. The pairwise weights form a low-rank positive
+  semi-definite matrix, and centering by the mark head makes the pairwise
+  terms mean-zero under the model's own marks (Proposition~3). A soft-max
+  mark head changes neither the total rate nor the ceiling.
+\item \textbf{One function for the likelihood, the quadrature, and the
+  sampler} (Sections~\ref{subsec:training}--\ref{subsec:simcal}). Between
+  arrivals the state relaxes in closed form, the compensator of each gap is
+  integrated by Gauss--Legendre quadrature on that relaxation, and exact
+  thinning evaluates the same function. Training and validation carry the
+  state across windows.
+\item \textbf{Verified rate calibration}: a scalar root-find that stays
+  inside the model family, keeps the ceiling exact and the mark ratios
+  fixed, is bracketed by the rate bounds, and must pass a full-scale
+  roll-out.
+\item \textbf{Evidence with its limits} (Section~\ref{sec:results}). On
+  Coinbase ETH the model improves the likelihood over six baselines and
+  over our earlier configuration, and it brings closed-loop count
+  dispersion to within a factor of three of real order flow at every scale
+  we measure. Ablation arms show that these gains come from the cap and
+  the training, not yet from the channel, and that the looser cap makes
+  the mean rate hard to calibrate.
 \end{enumerate}
+The appendix carries the work that preceded this model: a three-asset
+benchmark of an earlier configuration against six baselines
+(Appendix~\ref{sec:experiments}), a moment-fitted linear ground that
+closes the dispersion gap by another route (Appendix~\ref{sec:fano-gap}),
+and a wash-trading study built on the fitted compensator
+(Appendix~\ref{sec:appx-wash}).

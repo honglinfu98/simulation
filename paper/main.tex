@@ -25,6 +25,12 @@
                                           % (same label by author choice; its ablation
                                           % status is disclosed in Background)
 \newcommand{\spppub}{S2P2\textsubscript{pub}\xspace} % faithful published configuration
+% \ssppp is the model of Section 3 (bounded rate head with the interference
+% channel, z_max = 14, quadrature likelihood). \sspppsix is the earlier
+% configuration that the three-asset benchmark, the Fano-gap study and the
+% wash-trading study in the appendix were run with: z_max = 6, no channel,
+% right-endpoint compensator, cold-start validation.
+\newcommand{\sspppsix}{SS2P2\textsubscript{6}\xspace}
 \newcommand{\nhp}{\textsc{nhp}\xspace}
 
 % Float placement: the experiments section carries six large floats; defaults
@@ -51,10 +57,12 @@ Paper under double-blind review}
 \input{section/intro}
 \input{section/background}
 \input{section/method}
-\input{section/experiments}
-\input{section/fano_gap}
-\input{section/wash_trading}
+\input{section/experiments_full}   % Section 4: the model of Section 3 on ETH
 \input{section/conclusion}
+% Main text ends here (10-page limit in the discussion phase and for the
+% camera-ready; the statements, references and appendices do not count).
+% The three-asset benchmark (section/experiments.tex), the Fano-gap study
+% and the wash-trading study moved to the appendix on 2026-11-19.
 
 \subsection*{AI use statement}
 % Required by ICLR 2027; does not count toward the page limit.
@@ -64,7 +72,7 @@ found related work. They assisted research execution, for example by
 auditing our implementation against the published \sppp{} code and by
 writing the analysis and plotting scripts and the wash-trading detector.
 They drafted sections of the paper. They proved and checked mathematical
-claims, such as the bounds in Section~\ref{subsec:training} and
+claims, such as the bounds in Section~\ref{subsec:model} and
 Appendix~\ref{sec:appendix}. We reviewed every piece of AI-assisted work
 and take responsibility for the final content, including text, claims, and
 artifacts produced with that assistance.
@@ -72,13 +80,15 @@ artifacts produced with that assistance.
 \subsection*{Reproducibility statement}
 % Recommended by ICLR 2027; does not count toward the page limit.
 % TODO(author): add the code URL once the anonymized repository exists.
-Appendix~\ref{sec:appendix} states the rate-bound propositions with their
+Appendix~\ref{sec:appendix} states the three propositions with their
 proofs, the calibration protocol with the per-checkpoint multipliers
 $\kappa$, the metric definitions (NLL quadrature, conditional type
 accuracy, expected-time MAE), the order-flow proxy behind the stylized-fact
 battery, the model and training configuration (optimizer, schedule, seeds,
-$z_{\max}$, $\varsigma$ initialization), and the dataset facts (assets,
-splits, event vocabulary, test-event counts). Section~\ref{sec:appx-wash}
+$z_{\max}$, the quadrature, the $\varsigma$ and channel initialization),
+and the dataset facts (assets, splits, event construction, test-event
+counts). Appendix~\ref{sec:experiments} gives the protocol of the earlier
+three-asset benchmark. Appendix~\ref{sec:appx-wash}
 states the wash-trading detector's thresholds and the planting protocol of
 its recall study, and its tables are generated from the detector outputs
 by a script in the submission. Every roll-out is seeded and deterministic.
@@ -89,9 +99,12 @@ accompany the submission.
 \bibliographystyle{iclr2027_conference}
 
 \appendix
-\input{section/appendix}
-% The wash-trading study (section/wash_trading.tex) moved into the main body
-% on 2026-10-31; section/appx_wash_trading.tex is the superseded appendix
-% version and is no longer input. Tables from scripts/wash/collect_results.py.
+\input{section/appendix}           % A: propositions, protocol, configuration, data
+\input{section/experiments}        % B: three-asset benchmark of \sspppsix
+\input{section/appx_experiments}   %    its baseline details and per-asset pattern
+\input{section/fano_gap}           % C: the linear-ground alternative
+\input{section/wash_trading}       % D: wash-trading application
+% section/appx_wash_trading.tex is a superseded version of Appendix D and is
+% not input. Wash tables come from scripts/wash/collect_results.py.
 
 \end{document}

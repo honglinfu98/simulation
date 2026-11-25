@@ -114,8 +114,9 @@ class S2P2SetDecoder(nn.Module):
                 nn.init.constant_(mod.bias, 0.0)
 
     def _event_embedding(self, marks: torch.Tensor) -> torch.Tensor:
-        emb_sum = torch.matmul(marks.float(), self.channel_embedding.weight)
-        count = marks.float().sum(dim=-1, keepdim=True).clamp_min(1.0)
+        m = marks.to(self.channel_embedding.weight.dtype)      # float32 in production
+        emb_sum = torch.matmul(m, self.channel_embedding.weight)
+        count = m.sum(dim=-1, keepdim=True).clamp_min(1.0)
         return emb_sum / count
 
     def _base_decay(self, layer: int) -> torch.Tensor:
@@ -365,6 +366,15 @@ class S2P2SetDecoder(nn.Module):
         dt = (timestamps - prev_time).clamp(min=0.0).reshape(B * M, 1)
 
         packed = top_right.reshape(B * M, -1)
+        return self._query_from_packed(packed, dt).reshape(B, M, -1)
+
+    def _query_from_packed(self, packed: torch.Tensor, dt: torch.Tensor) -> torch.Tensor:
+        """Head input at elapsed time dt after a packed RIGHT state.
+
+        packed [M, D], dt [M, 1] (>= 0) -> [M, H].  With consistent_query_path
+        only the first L*H columns (the layer states) are read, so callers may
+        pass just those.
+        """
         if getattr(self, "readout_mode", "state") == "output":
             # Paper-faithful query path: evolve ALL layers from their right
             # limits (ZOH: inter-layer inputs held at their event-time values),
@@ -372,7 +382,6 @@ class S2P2SetDecoder(nn.Module):
             # states.  Heads receive the LayerNorm'd u^{(L)} -- rate-bounded.
             L, H = self.num_layers, self.recurrent_hidden_size
             xs = [packed[:, l*H:(l+1)*H] for l in range(L)]
-            helds = [packed[:, (L+j)*H:(L+j+1)*H] for j in range(L - 1)]
             zero_u0 = packed.new_zeros((packed.shape[0], self.channel_embedding_size))
             u_new = zero_u0
             # consistent_query_path (opt-in, default False): drive layer l>0
@@ -381,13 +390,36 @@ class S2P2SetDecoder(nn.Module):
             # previous event. Off by default so locked checkpoints and paper
             # numbers are untouched; the wash-trading arm switches it on.
             consistent = bool(getattr(self, "consistent_query_path", False))
+            helds = None if consistent else [packed[:, (L+j)*H:(L+j+1)*H] for j in range(L - 1)]
             for layer in range(L):
-                u_held = zero_u0 if layer == 0 else helds[layer - 1]
-                u_in = u_new if (consistent and layer > 0) else u_held
+                if consistent or layer == 0:
+                    u_in = u_new
+                else:
+                    u_in = helds[layer - 1]
                 x_tau = self._evolve_layer(xs[layer], u_in, dt, layer)
                 u_new = self._layer_output(x_tau, u_new, layer)
-            return u_new.reshape(B, M, -1)
+            return u_new
         layer = self.num_layers - 1
         zero_u = packed.new_zeros((packed.shape[0], self.input_projections[layer].in_features))
-        x_left = self._evolve_layer(packed, zero_u, dt, layer)
-        return x_left.reshape(B, M, -1)
+        return self._evolve_layer(packed, zero_u, dt, layer)
+
+    def hidden_from_right(self, right_states: torch.Tensor, dts: torch.Tensor) -> torch.Tensor:
+        """Head inputs at offsets ``dts`` after given right states, with no
+        timestamp lookup.
+
+        right_states [B, M, D] are packed right-limit states (state after an
+        event, or a carried state); dts [B, M, Q] >= 0 are elapsed times since
+        that state.  Returns [B, M, Q, H]: row (b, m, q) is what get_hidden_h
+        returns for a query dts[b, m, q] after right state m, provided no
+        later event intervenes.  Used by the per-gap compensator quadrature,
+        where the lookup by timestamp is both wasteful and ambiguous for
+        events that share a timestamp.
+        """
+        B, M, Q = dts.shape
+        cols = right_states.shape[-1]
+        if (getattr(self, "readout_mode", "state") == "output"
+                and bool(getattr(self, "consistent_query_path", False))):
+            cols = self.num_layers * self.recurrent_hidden_size     # held anchors unused
+        packed = right_states[..., :cols].unsqueeze(2).expand(B, M, Q, cols).reshape(B * M * Q, cols)
+        out = self._query_from_packed(packed, dts.reshape(B * M * Q, 1).clamp(min=0.0))
+        return out.reshape(B, M, Q, -1)

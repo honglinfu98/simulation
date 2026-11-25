@@ -1,30 +1,30 @@
 \begin{abstract}
 A generative model of limit-order-book (LOB) order flow has two jobs: to
 score the time and type of the next event given the history, and to roll
-forward on its own samples without leaving the real process. The
-State-Space Point Process (\sppp{}) does the first well, but a decoder
-built on its backbone with no rate bound drifts or explodes in closed loop,
-and the usual repair, rescaling the intensity to the measured rate, fails
-on six of its nine checkpoints. We keep the backbone and replace only the
-output heads. The Stable State-Space Point Process (\ssppp{}) uses a
-softmin-bounded rate head and a soft-max mark head. The rate head has a
-closed-form intensity ceiling, so the event count over any finite horizon
-is stochastically dominated by a homogeneous Poisson count and roll-outs
-cannot explode; the same ceiling is an exact dominating rate for thinning.
-The mark head is rate-neutral at a fixed state, so the choice of the next
-event type leaves the total rate unchanged. On Coinbase BTC, ETH and SOL
-order flow, against six baselines with three training seeds each,
-\ssppp{} attains the best NLL and type accuracy on two of three assets
-(SOL NLL 0.27 vs.\ 0.38) and ties \nhp{} on the third. It passes verified
-rate calibration on all nine checkpoints, where the uncapped \sppp{} fails
-on six, and leads five of twelve stylized facts in closed-loop roll-outs.
-The compensator of the fitted model also yields per-event and per-subset
-rescaled gaps, on which we evaluate a catalogue of seven probabilistic
-wash-trading queries together with differential 3S statistics; a 14-day
-Kraken study of ten pairs screened as wash candidates and three controls
-recovers the planted millisecond practices and surfaces periodic
-insert-then-own-fill shapes, clocked volume bots and one-sided sweeps on
-the thin pairs (Section~\ref{sec:appx-wash}). A likelihood-trained model
-that predicts accurately and simulates within a verified protocol is a
-usable foundation for market-making world models and agent training.
+forward on its own samples without leaving the real process. Neural point
+processes do the first well, but in closed loop their self-excitation
+compounds, and a decoder without a rate bound has no exact sampler. The
+Stable State-Space Point Process (\ssppp{}) is a decoder on the \sppp{}
+state-space backbone with three parts. A softmin-bounded rate head has a
+closed-form intensity ceiling, so event counts over any finite horizon are
+dominated by a Poisson count and thinning under the ceiling is exact. An
+interference channel adds to the rate the squared length of a small signed
+state into which each arrival deposits a learned amplitude. Flow in one
+direction adds before the square and balanced flow cancels, a pairwise
+effect that no sum over single arrivals expresses, and centering each
+deposit by the mark head's prediction makes the pairwise terms mean-zero on
+the model's own samples. A soft-max mark head leaves the total rate
+unchanged at a fixed state. Training integrates the compensator of every
+gap by quadrature on the same function that the sampler evaluates, and
+carries the state across windows. On Coinbase ETH order flow, \ssppp{}
+lowers the test NLL from $-0.87$ for our earlier configuration and $-0.84$
+for the best baseline to $-1.31$, and the KS distance of its rescaled gaps
+from $0.21$ to $0.03$. Its calibrated roll-outs have a Fano factor of event
+counts within $0.9$ to $2.7$ times the real one at scales from 1 to
+50\,s, where the earlier configuration was $13$ times too low at 50\,s.
+Three limits qualify these results. An arm without the channel predicts
+slightly better and also closes the dispersion gap, the channel is large on
+real histories and nearly inert in the model's own samples, and at the
+looser cap only one of three training seeds passes verified rate
+calibration. We report the diagnostics that expose each of them.
 \end{abstract}

@@ -47,9 +47,11 @@ projection, where the published model uses an identity residual with
 diagonal feedthrough. The dynamics gates are conditioned at the end of each
 interval rather than at its start. Between events, each layer holds its
 input from the layer below at the value it had at the last event.
-\ssppp{} keeps this backbone through $h_t$ and replaces only the heads. It
-is also the only model that trains with carried state
-(Section~\ref{sec:setup}).
+\ssppp{} keeps this backbone except for the fourth choice, where it reads
+the layer below at the query time. It replaces the heads, adds a small
+signed state to the rate head (Section~\ref{subsec:model}), and trains
+with carried state and a quadrature compensator
+(Section~\ref{subsec:training}).
 
 \paragraph{Related work.}
 Neural MTPPs encode history with recurrent networks

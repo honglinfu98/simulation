@@ -21,7 +21,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders, StatefulBFNXLoader
+from volume_set_mtpp.training.data_loader import (
+    create_bfnx_dataloaders, StatefulBFNXLoader, resolve_split)
 from volume_set_mtpp.models.volume_set_mtpp import create_volume_set_mtpp
 from volume_set_mtpp.evaluation.world_model_diagnostics import (
     _total_intensity_at_dts, _compensator_at, _survival_quadrature)
@@ -52,7 +53,8 @@ def _stream_old_states(decoder, right_last: torch.Tensor):
 
 
 def streaming_metrics(model, dataset, batch_size: int, device,
-                      dt_horizon: float, dt_grid: int, chunk_events: int = 1024):
+                      dt_horizon: float, dt_grid: int, chunk_events: int = 1024,
+                      dt_grid_min: float = 1e-4):
     """Score EVERY event of the test split, losslessly, with carried state.
 
     Iterates the split's RAW zones (one contiguous test segment per source
@@ -77,7 +79,10 @@ def streaming_metrics(model, dataset, batch_size: int, device,
     n_steps = max((l + chunk_events - 1) // chunk_events for l in lens)
     td, mk = dataset.time_deltas, dataset.marks
     K = mk.shape[1]
-    n_expected = sum(int(mk[lo:hi].sum(dim=-1).gt(0).sum()) for lo, hi in zones)
+    if hasattr(dataset, "count_genuine"):      # compact store: no dense day-sized slice
+        n_expected = sum(dataset.count_genuine(lo, hi) for lo, hi in zones)
+    else:
+        n_expected = sum(int(mk[lo:hi].sum(dim=-1).gt(0).sum()) for lo, hi in zones)
     print(f"STREAMING zones={Bz} events={sum(lens)} genuine={n_expected} "
           f"chunks/lane<= {n_steps} chunk={chunk_events}", flush=True)
 
@@ -124,7 +129,7 @@ def streaming_metrics(model, dataset, batch_size: int, device,
             B, N = it.shape
             if dt_grid > 0:
                 e_dt = torch.zeros(B, N, device=device)
-                grid = torch.logspace(-4, math.log10(dt_horizon), dt_grid, device=device)
+                grid = torch.logspace(math.log10(dt_grid_min), math.log10(dt_horizon), dt_grid, device=device)
                 widths = (grid[1:] - grid[:-1]).view(1, -1)
                 t_prev = torch.cat([torch.zeros(B, 1, device=device), ts[:, :-1]], dim=1)
                 zt = torch.zeros(B, 1, device=device)
@@ -214,22 +219,32 @@ def main():
                     help="integration horizon (s) for the time compensator / E[dt]")
     ap.add_argument("--dt-grid-points", type=int, default=128,
                     help="quadrature points for E[dt] (streaming: 0 skips tMAE)")
+    ap.add_argument("--dt-grid-min", type=float, default=1e-4,
+                    help="streaming: first point (s) of the log time grid behind the per-gap "
+                         "compensator and E[dt]. The mass before it is not counted, so it must "
+                         "sit well below the fastest time scale of the model (default 1e-4, the "
+                         "original grid)")
     ap.add_argument("--streaming", action="store_true",
                     help="score EVERY test event with carried state across non-overlapping "
                          "windows (stream order; requires stride == seq-length). Decoders "
                          "without an old_states path (LSTM/SAHP) are scored per fresh "
                          "window -- still every event, fixed context.")
+    ap.add_argument("--split-mode", choices=["intraday", "day"], default=None,
+                    help="default: the split the checkpoint was trained with")
+    ap.add_argument("--split-days", default=None,
+                    help="'n_train,n_val,n_test' for --split-mode day; default: the checkpoint's")
     args = ap.parse_args()
 
     device = torch.device(args.device if torch.cuda.is_available() or args.device == "cpu" else "cpu")
     dl = dict(cache_dir=args.cache_dir) if args.cache_dir else {}
+    ck = torch.load(args.checkpoint, map_location=device, weights_only=False)
+    dl.update(resolve_split(ck["config"], args.split_mode, args.split_days))
     stride = args.seq_length if args.streaming else args.stride
     if args.streaming and args.stride != args.seq_length:
         print(f"STREAMING: forcing stride {args.stride} -> {args.seq_length} (non-overlapping)", flush=True)
     _, _, test_loader, em = create_bfnx_dataloaders(
         args.data_dir, args.batch_size, args.seq_length, stride, args.max_files, num_workers=0, **dl)
 
-    ck = torch.load(args.checkpoint, map_location=device, weights_only=False)
     cfg = ck["config"]
     model = create_volume_set_mtpp(em.num_events, cfg, device,
                                    use_volume=cfg.get("use_volume", True),
@@ -247,7 +262,7 @@ def main():
               flush=True)
         agg = streaming_metrics(model, test_loader.dataset, args.batch_size, device,
                                 args.dt_horizon, args.dt_grid_points,
-                                chunk_events=args.seq_length)
+                                chunk_events=args.seq_length, dt_grid_min=args.dt_grid_min)
         ne = max(agg["n_ev"], 1)
         u = agg["u"]
         res = {"label": args.label, "checkpoint": args.checkpoint, "evaluator": "streaming",
@@ -262,7 +277,8 @@ def main():
                "time_mae_seconds": agg["dt_err_sum"] / ne, "time_mae_log": agg["logdt_err_sum"] / ne,
                "genuine_mark_accuracy": agg["correct"] / ne,
                "genuine_mark_perplexity": math.exp(agg["nll_sum"] / ne),
-               "mark_head": cfg.get("mark_head", "bernoulli")}
+               "mark_head": cfg.get("mark_head", "bernoulli"),
+               "dt_grid": {"min": args.dt_grid_min, "horizon": args.dt_horizon, "points": args.dt_grid_points}}
         print(json.dumps(res, indent=2), flush=True)
         if args.output:
             Path(args.output).write_text(json.dumps(res, indent=2))

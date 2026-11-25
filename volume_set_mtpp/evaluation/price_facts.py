@@ -27,7 +27,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders
+from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders, use_checkpoint_event_schema
 from volume_set_mtpp.models.volume_set_mtpp import create_volume_set_mtpp
 from .world_model_diagnostics import (
     get_device, move_batch, save_json, style_ax, savefig,
@@ -208,6 +208,7 @@ def main():
     dl_kwargs = dict(num_workers=args.num_workers)
     if args.cache_dir:
         dl_kwargs["cache_dir"] = args.cache_dir
+    use_checkpoint_event_schema(args.checkpoint)   # load the data in the checkpoint's vocabulary
     train_loader, val_loader, test_loader, event_mapping = create_bfnx_dataloaders(
         args.data_dir, args.batch_size, args.seq_length, args.stride, args.max_files, **dl_kwargs
     )

@@ -48,7 +48,8 @@ from typing import Dict, List, Tuple
 import numpy as np
 import torch
 
-from volume_set_mtpp.training.data_loader import load_bfnx_tensors, _selected_jsonl_files
+from volume_set_mtpp.training.data_loader import (
+    load_bfnx_tensors, _selected_jsonl_files, use_checkpoint_event_schema)
 from volume_set_mtpp.models.volume_set_mtpp import create_volume_set_mtpp
 from volume_set_mtpp.evaluation.genuine_eval import _stream_old_states
 
@@ -217,6 +218,7 @@ def main():
 
     device = torch.device(args.device if (args.device == "cpu" or torch.cuda.is_available()) else "cpu")
     files = _selected_jsonl_files(args.data_dir, args.max_files)
+    use_checkpoint_event_schema(args.checkpoint)   # load the data in the checkpoint's vocabulary
     td, mk, vol, _lob, _lf, em, flen = load_bfnx_tensors(args.data_dir, args.max_files, args.cache_dir)
     flen = flen.tolist()
     assert len(flen) == len(files), (len(flen), len(files))

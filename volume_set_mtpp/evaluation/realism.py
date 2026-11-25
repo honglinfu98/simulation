@@ -310,10 +310,13 @@ def compute_realism(sim_seqs, real_segs, idx_to_event,
 
     # -- 4. mark decompositions (class / side / level marginals) -------------
     marks_block: Dict = {}
+    # level bins: 1..10, plus one for the out-of-K types when the vocabulary
+    # has them (parse_vocab gives those level 11)
+    n_lv = max(10, max((v[2] for v in vocab if v), default=10))
     for name, keyf, size in [
             ("class", lambda v: KINDS.index(v[0]), len(KINDS)),
             ("side", lambda v: SIDES.index(v[1]), len(SIDES)),
-            ("level", lambda v: min(v[2], 10) - 1, 10)]:
+            ("level", lambda v: min(v[2], n_lv) - 1, n_lv)]:
         key = np.array([keyf(v) if v else -1 for v in vocab])
         cs = np.bincount(key[ks_sim][key[ks_sim] >= 0], minlength=size).astype(float)
         cr = np.bincount(key[ks_real][key[ks_real] >= 0], minlength=size).astype(float)

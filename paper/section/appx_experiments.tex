@@ -18,13 +18,13 @@ Any batch failure or non-finite value aborts the run.
 
 \subsection{Per-asset pattern}
 \label{subsec:appx-per-asset}
-The assets where \ssppp{} leads (ETH and SOL) and the one where it trails
+The assets where \sspppsix{} leads (ETH and SOL) and the one where it trails
 (BTC) differ in market character. One reading is that SOL and ETH order
 flow on Coinbase carries more repeated manipulation footprints, of the
 kind the companion detector of \citet{fu2026tfow} targets, while BTC flow
 is closer to natural trading. A decoder that fits recurring structure
 would then gain on ETH and SOL and lose on BTC. Two facts bound this
-reading. The BTC deficit is confined to timing, since \ssppp{} ties \nhp{}
+reading. The BTC deficit is confined to timing, since \sspppsix{} ties \nhp{}
 on next-type accuracy ($0.448$ vs.\ $0.449$) and concedes only the
 likelihood. Expected-time MAE does not follow the split, since PCT-LSTM is
 lowest on ETH and SOL. We report the asset split as an observation.
@@ -37,10 +37,10 @@ each stream with the detector, which we leave open.
 % The remaining gap to \nhp{} is in timing on BTC, and a per-gap decomposition
 % of timeNLL $= -\log\lambda(t_i) + \Delta u_i$ (event term $+$ compensator
 % mass) shows it is not about bursts: the state-space family's event terms beat
-% \nhp's ($-4.87$ \ssppp{} vs.\ $-4.29$). The entire gap is compensator mass
+% \nhp's ($-4.87$ \sspppsix{} vs.\ $-4.29$). The entire gap is compensator mass
 % in \emph{quiet gaps}: mean per-gap rescaled mass is $1.85$ (\ssppp) and
 % $2.38$ (\sppp) against \nhp's near-ideal $1.07$ (target $1$), with the
-% excess accruing in gaps beyond $0.1$\,s: \ssppp{} integrates $4.3$ units
+% excess accruing in gaps beyond $0.1$\,s: \sspppsix{} integrates $4.3$ units
 % of intensity across a $0.5$--$2$\,s lull where \nhp{} integrates $0.8$. The
 % insight is mechanistic: \nhp{} decays toward a \emph{learned steady state}
 % that tracks the falling empirical hazard of long gaps, while the state-space

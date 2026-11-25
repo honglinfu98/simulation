@@ -43,7 +43,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders
+from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders, resolve_split
 from volume_set_mtpp.models.volume_set_mtpp import create_volume_set_mtpp
 from .world_model_diagnostics import (
     get_device, move_batch, limit_batches, save_json, style_ax, savefig,
@@ -143,18 +143,58 @@ def _carry_step(decoder, carry, new_marks: torch.Tensor, new_dt: torch.Tensor):
     if hasattr(decoder, "init_carry"):
         c, head = decoder.step_carry(carry[0], new_marks, new_dt)
         return (c, head), head.unsqueeze(1)
-    packed = carry
-    b = new_dt.shape[0]
-    old = packed
-    n_layers = getattr(decoder, "num_layers", None)
-    hidden = getattr(decoder, "recurrent_hidden_size", 0)
-    if (hasattr(decoder, "_initial_layer_states") and n_layers is not None
-            and packed.shape[-1] == (2 * n_layers - 1) * hidden):
-        old = packed[:, :n_layers * hidden].reshape(b, n_layers, hidden)
+    old = _packed_to_old(decoder, carry)
     right = decoder.get_states_and_event_left_states(
         new_marks.unsqueeze(1), new_dt.unsqueeze(1), old_states=old)[0]
     packed = right[:, -1]
     return packed, packed.unsqueeze(1)
+
+
+def _packed_to_old(decoder, packed: torch.Tensor):
+    """Packed right state -> the decoder's `old_states` form.  S2P2 'output'
+    readout packs [L layer states | L-1 held anchors]: only the layer states
+    are the Markov state.  Wider packed states (extra accumulators after the
+    backbone's columns) are understood by their decoders as they are."""
+    n_layers = getattr(decoder, "num_layers", None)
+    hidden = getattr(decoder, "recurrent_hidden_size", 0)
+    if (hasattr(decoder, "_initial_layer_states") and n_layers is not None
+            and packed.shape[-1] == (2 * n_layers - 1) * hidden):
+        return packed[:, :n_layers * hidden].reshape(packed.shape[0], n_layers, hidden)
+    return packed
+
+
+def warm_carry_from_stream(decoder, dataset, n_seq: int, warm: int, device):
+    """Packed right states for `n_seq` rollouts, each warmed on real history.
+
+    Teacher-forces the split's first (warm + n_seq) stream-contiguous windows
+    through the decoder as ONE lane with carried state, and returns the state
+    after windows warm .. warm + n_seq - 1.  Sequence i therefore starts from
+    (warm + i + 1) windows of real history instead of a single window read
+    from a cold state -- which matters for state whose memory is longer than
+    a window (a 1024-event window is ~25 s at 40 ev/s).
+    Returns (packed [n, D], warm windows actually used).
+    """
+    seq = int(dataset.sequence_length)
+    if int(dataset.stride) != seq:
+        raise ValueError("warm starts need stride == seq-length (stream-contiguous windows)")
+    starts = dataset.starts.tolist()
+    n_contig = 1
+    while n_contig < len(starts) and starts[n_contig] - starts[n_contig - 1] == seq:
+        n_contig += 1
+    n_seq = min(int(n_seq), n_contig)
+    warm = max(0, min(int(warm), n_contig - n_seq))
+    carry, outs = None, []
+    with torch.no_grad():
+        for w in range(warm + n_seq):
+            item = dataset[w]
+            marks = item["input_marks"].float().unsqueeze(0).to(device)
+            dts = item["input_times"].float().clamp_min(0.0).unsqueeze(0).to(device)
+            old = None if carry is None else _packed_to_old(decoder, carry)
+            carry = decoder.get_states_and_event_left_states(
+                marks, torch.cumsum(dts, dim=1), old_states=old)[0][:, -1]
+            if w >= warm:
+                outs.append(carry)
+    return torch.cat(outs, dim=0), warm
 
 
 def simulate_stream(model, batch, device, steps: int, n_seq: int, horizon: float,
@@ -364,6 +404,163 @@ def simulate_stream_thinning(model, batch, device, steps: int, n_seq: int, seed:
     return np.stack(rec_marks, axis=1), dt_arr, np.cumsum(dt_arr, axis=1)
 
 
+EXACT_EVENT_CAP = 2_000_000      # per-rollout safety cap on arrivals per sequence
+LAST_THINNING_STATS: Dict[str, object] = {}
+
+
+def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int, seed: int,
+                                   duration: float = 0.0, init_packed=None, chunk: int = 32,
+                                   burn_in: float = 0.0,
+                                   **_unused) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Exact thinning against the constant ceiling kappa * lambda_bar
+    (Algorithm 1 of the interference method), vectorised.
+
+    Differences from simulate_stream_thinning, which it otherwise matches:
+      * no cap on proposals per gap (the older sampler force-accepts the
+        200th proposal, which truncates long quiet gaps at 200 / lam_star);
+      * every sequence keeps its own clock.  Per iteration each sequence
+        draws `chunk` consecutive proposal times, the rate is evaluated at
+        all of them in one query, and the first accepted proposal becomes
+        that sequence's next arrival.  Later proposals of the chunk are
+        discarded, which is valid because the proposal process restarts at
+        an arrival; a sequence with no acceptance continues from its last
+        proposal.  The chunk size adapts to ~3 expected acceptances.
+      * the mark is drawn from the mark distribution of the same query.
+      * burn_in > 0: the model first runs free for that many seconds and
+        those arrivals are discarded; the returned stream starts at the end
+        of the burn-in (clock re-zeroed).  A rollout started from real
+        history carries the real stream's state, which the model's own
+        samples need not reproduce (a slowly decaying state relaxes for
+        several memories); without a burn-in that relaxation is a trend in
+        the measured rate, and a trend inflates count dispersion at long
+        scales.  With it, the measured window is the model's own regime.
+
+    Fixed-duration mode only; needs a decoder with rate_bounds() and a
+    carried state.  Returns (marks [n, S, K] bool, dt [n, S], cum [n, S]);
+    rows are padded past each sequence's last arrival with a gap larger than
+    the duration, so `cum <= duration` selects exactly the real arrivals.
+    """
+    dec = model.decoder
+    if not hasattr(dec, "rate_bounds"):
+        raise ValueError("exact thinning needs a decoder with a closed-form rate bound")
+    if duration <= 0:
+        raise ValueError("exact thinning runs in fixed-duration mode (--rollout-duration > 0)")
+    if not _carry_supported(dec) or hasattr(dec, "init_carry"):
+        raise ValueError("exact thinning needs a packed carried state (S2P2 family)")
+    torch.manual_seed(seed)
+    _, ell_plus = dec.rate_bounds()
+    lam_star = float(ell_plus) * float(getattr(model, "_sim_rate_k", 1.0))
+    is_intf = bool(getattr(dec, "is_intf", False))
+    with torch.no_grad():
+        if init_packed is not None:
+            n = min(n_seq, init_packed.shape[0])
+            carry = init_packed[:n].to(device).clone()
+        else:
+            n = min(n_seq, batch["input_marks"].shape[0])
+            marks0 = batch["input_marks"][:n].float().to(device)
+            dts0 = batch["input_times"][:n].float().clamp_min(0.0).to(device)
+            carry, _ = _carry_init(dec, marks0, torch.cumsum(dts0, dim=1))
+        K = int(model.num_channels)
+        f64 = torch.float32 if device.type == "mps" else torch.float64
+        zbuf = torch.zeros(n, 1, device=device)
+        tau0 = torch.zeros(n, device=device, dtype=f64)     # time since the last arrival
+        cum = torch.zeros(n, device=device, dtype=f64)      # time of the last arrival
+        horizon = float(burn_in) + float(duration)
+        done = torch.zeros(n, dtype=torch.bool, device=device)
+        props_gap = torch.zeros(n, dtype=torch.long, device=device)
+        n_events = torch.zeros(n, dtype=torch.long, device=device)
+        ar = torch.arange(n, device=device)
+        ev_seq, ev_dt, ev_k = [], [], []
+        n_prop = n_acc = n_long = iters = 0
+        max_ratio = 0.0
+        if is_intf:
+            R = dec.R
+            omega2 = 2.0 * dec.omega.to(device=device, dtype=f64)
+            int_z2 = torch.zeros(R, device=device, dtype=f64)
+            int_d = torch.zeros(R, device=device, dtype=f64)
+            t_int = torch.zeros((), device=device, dtype=f64)
+        while not bool(done.all()):
+            iters += 1
+            e = torch.empty(n, chunk, device=device, dtype=f64).exponential_(lam_star)
+            t_c = tau0.unsqueeze(1) + e.cumsum(dim=1)                       # [n, chunk]
+            d = _distribution_at_dts(model, carry.unsqueeze(1), zbuf, t_c.float())
+            ratio = d["total_intensity"].squeeze(-1).to(f64) / lam_star     # [n, chunk]
+            max_ratio = max(max_ratio, float(ratio.max()))
+            acc = torch.rand(n, chunk, device=device, dtype=f64) <= ratio
+            hit = acc.any(dim=1) & ~done
+            first = acc.to(torch.uint8).argmax(dim=1)                       # first accepted proposal
+            dt_new = t_c[ar, first]
+            used = torch.where(hit, first + 1, torch.full_like(first, chunk))
+            live = ~done
+            n_prop += int(used[live].sum())
+            n_acc += int(hit.sum())
+            props_gap = props_gap + torch.where(live, used, torch.zeros_like(used))
+            if bool(hit.any()):
+                probs = d["item_probability"][ar, first].float()
+                idx = torch.multinomial(probs.clamp_min(1e-12), 1).squeeze(1)
+                new_set = torch.zeros(n, K, device=device)
+                new_set.scatter_(1, idx.unsqueeze(1), 1.0)
+                cum_new = cum + dt_new
+                rec = hit & (cum_new > burn_in)             # arrivals of the measured window
+                if is_intf:
+                    # time integrals of Z_r^2 and D_r over the gaps just closed
+                    c_prev = carry[:, -2 * R:].to(f64)
+                    w = (1.0 - torch.exp(-omega2 * dt_new.unsqueeze(1))) / omega2
+                    hm = rec.unsqueeze(1).to(f64)
+                    int_z2 += (c_prev[:, :R] ** 2 * w * hm).sum(dim=0)
+                    int_d += (c_prev[:, R:] * w * hm).sum(dim=0)
+                    t_int += (dt_new * rec.to(f64)).sum()
+                packed_new, _ = _carry_step(
+                    dec, carry, new_set, torch.where(hit, dt_new, torch.ones_like(dt_new)).float())
+                carry = torch.where(hit.unsqueeze(1), packed_new, carry)
+                cum = torch.where(hit, cum_new, cum)
+                n_events += rec.long()
+                n_long += int((rec & (props_gap > 200)).sum())
+                sel = rec.nonzero(as_tuple=True)[0]
+                if sel.numel() > 0:
+                    # stored as time since the end of the burn-in
+                    ev_seq.append(sel.cpu()); ev_dt.append((cum_new[sel] - burn_in).double().cpu())
+                    ev_k.append(idx[sel].cpu())
+            props_gap = torch.where(hit, torch.zeros_like(props_gap), props_gap)
+            tau0 = torch.where(hit, torch.zeros_like(tau0), t_c[:, -1])
+            done = done | (cum + tau0 >= horizon) | (n_events >= EXACT_EVENT_CAP)
+            if iters % 50 == 0:        # ~3 expected acceptances per sequence per chunk
+                chunk = int(min(512, max(8, math.ceil(3.0 * n_prop / max(n_acc, 1)))))
+    if max_ratio > 1.0 + 1e-4:
+        raise RuntimeError(f"rate exceeded the thinning ceiling (max lambda/lam_star = {max_ratio:.6f}); "
+                           "the dominating rate is not valid for this decoder")
+    seq_all = torch.cat(ev_seq).numpy() if ev_seq else np.zeros(0, dtype=np.int64)
+    t_all = torch.cat(ev_dt).numpy() if ev_dt else np.zeros(0)  # arrival times in the measured window
+    k_all = torch.cat(ev_k).numpy() if ev_k else np.zeros(0, dtype=np.int64)
+    counts = np.bincount(seq_all, minlength=n)
+    S = int(max(counts.max(), 1))
+    marks = np.zeros((n, S, K), dtype=bool)
+    t_arr = np.full((n, S), np.nan)
+    order = np.argsort(seq_all, kind="stable")                 # keeps time order within a sequence
+    pos = np.concatenate([np.arange(c) for c in counts]) if len(seq_all) else np.zeros(0, dtype=np.int64)
+    marks[seq_all[order], pos, k_all[order]] = True
+    t_arr[seq_all[order], pos] = t_all[order]
+    dt_arr = np.diff(t_arr, axis=1, prepend=0.0)               # first gap counts from the window start
+    dt_arr[np.isnan(dt_arr)] = 4.0 * float(duration) + 1.0     # padding: beyond the horizon
+    in_win = t_all <= duration
+    n_first = int((in_win & (t_all <= 0.5 * duration)).sum())
+    n_second = int(in_win.sum()) - n_first
+    stats = {"sampler": "thinning-exact", "lam_star": lam_star, "ceiling": float(ell_plus),
+             "accept_rate": n_acc / max(n_prop, 1), "iterations": iters, "final_chunk": chunk,
+             "max_rate_over_ceiling": max_ratio, "gaps_over_200_proposals": n_long,
+             "arrivals": int(len(seq_all)), "n_seq": int(n), "burn_in": float(burn_in),
+             "rate": float(in_win.sum()) / max(n * float(duration), 1e-9),
+             # stationarity of the measured window: arrivals in its first half over its second half
+             "first_half_over_second_half": (n_first / n_second) if n_second > 0 else float("nan")}
+    if is_intf and float(t_int) > 0:
+        z2 = (int_z2 / t_int).tolist(); dd = (int_d / t_int).tolist()
+        stats.update({"sim_z2": z2, "sim_d": dd,
+                      "sim_cross_over_self": [(a - b) / b if b > 0 else float("nan") for a, b in zip(z2, dd)]})
+    LAST_THINNING_STATS.clear(); LAST_THINNING_STATS.update(stats)
+    print("THINNING_EXACT " + json.dumps(stats), flush=True)
+    return marks, dt_arr, np.cumsum(dt_arr, axis=1)
+
+
 # ---------------------------------------------------------------------------
 # Post-hoc rate calibration: a simulation-time multiplier k on the total (and
 # per-channel) intensity, applied in the query helpers. Uniform scaling is
@@ -383,7 +580,7 @@ def _measured_rate(marks, dt, cum, duration: float) -> float:
 
 def calibrate_rate(model, batch, device, target: float, sampler_kwargs: dict,
                    probe_duration: float = 120.0, probe_seq: int = 8,
-                   tol: float = 0.05, max_iter: int = 10) -> float:
+                   tol: float = 0.05, max_iter: int = 10, sim_fn=None) -> float:
     """Bisect the sim-time multiplier k until the free-run rate matches
     `target`. The closed-loop rate is monotone in k (higher rate -> more events
     -> more excitation), but not linear, hence root-finding on short probe
@@ -406,11 +603,14 @@ def calibrate_rate(model, batch, device, target: float, sampler_kwargs: dict,
     estimate instead of one noisy probe.
     """
     probes: list = []                     # (k, rate) pool for the fallback fit
+    # sim_fn: the sampler used for the probes (same signature as
+    # simulate_stream); default is the grid-inversion sampler.
+    sim = sim_fn or simulate_stream
 
     def probe(k: float, n_seq: int = probe_seq, seed: int = 777) -> float:
         model._sim_rate_k = k
-        m, d, c = simulate_stream(model, batch, device, steps=0, n_seq=n_seq,
-                                  duration=probe_duration, seed=seed, **sampler_kwargs)
+        m, d, c = sim(model, batch, device, steps=0, n_seq=n_seq,
+                      duration=probe_duration, seed=seed, **sampler_kwargs)
         r = _measured_rate(m, d, c, probe_duration)
         print(f"  CAL probe k={k:.4f} -> rate {r:.3f} (target {target:.3f})", flush=True)
         probes.append((k, r))
@@ -520,15 +720,15 @@ def calibrate_rate(model, batch, device, target: float, sampler_kwargs: dict,
 
 
 def verify_calibration(model, batch, device, target: float, sampler_kwargs: dict,
-                       duration: float, n_seq: int, tol: float) -> float:
+                       duration: float, n_seq: int, tol: float, sim_fn=None) -> float:
     """Full-scale verification ON THE CALIBRATION SPLIT: one rollout at the
     final sequence count and horizon, fresh seed, val warm-starts. Certifies
     that k holds where it was fit; raises if outside `tol`. The TEST rollout
     is a measurement, never gated -- its rate deviation is REPORTED (rate_re,
     MC sd), since it also carries val->test context shift and rollout noise
     that are not calibration's to absorb."""
-    m, d, c = simulate_stream(model, batch, device, steps=0, n_seq=n_seq,
-                              duration=duration, seed=778, **sampler_kwargs)
+    m, d, c = (sim_fn or simulate_stream)(model, batch, device, steps=0, n_seq=n_seq,
+                                          duration=duration, seed=778, **sampler_kwargs)
     r = _measured_rate(m, d, c, duration)
     rel = abs(r - target) / max(target, 1e-9)
     if rel > tol:
@@ -790,9 +990,24 @@ def main():
     ap.add_argument("--max-real-windows", type=int, default=4096)
     ap.add_argument("--dt-horizon", type=float, default=10.0)
     ap.add_argument("--dt-grid-points", type=int, default=64)
-    ap.add_argument("--sampler", choices=["inversion", "thinning"], default="inversion",
+    ap.add_argument("--sampler", choices=["inversion", "thinning", "thinning-exact"], default="inversion",
                     help="inversion = compensator-inversion on a quadrature grid (any model); "
-                         "thinning = Ogata thinning with SS2P2's exact closed-form upper bound")
+                         "thinning = Ogata thinning with SS2P2's exact closed-form upper bound "
+                         "(at most 200 proposals per gap); thinning-exact = the same bound with "
+                         "no cap on proposals, per-sequence clocks (carried state only)")
+    ap.add_argument("--calibrate-sampler", choices=["inversion", "thinning-exact"], default="inversion",
+                    help="sampler for the calibration probes and the full-scale verification "
+                         "(default inversion: the original protocol)")
+    ap.add_argument("--warm-windows", type=int, default=0,
+                    help=">0: start every rollout from a state carried over this many extra "
+                         "real windows (one lane, teacher-forced) instead of one window read "
+                         "from a cold state; carried context mode, stride == seq-length")
+    ap.add_argument("--burn-in", type=float, default=0.0,
+                    help="thinning-exact: let the model run free for this many seconds and "
+                         "discard them before every measured rollout and calibration probe")
+    ap.add_argument("--intf-mode", choices=["full", "self"], default=None,
+                    help="ss2p2i checkpoints only: read the channel as ||Z||^2 (full) or as its "
+                         "self terms (self) at simulation time, whatever it was trained with")
     ap.add_argument("--over-sample-rate", type=float, default=1.0,
                     help="thinning safety multiplier on lambda* (SS2P2 bound is exact, so 1.0)")
     ap.add_argument("--calibrate-rate", type=float, default=0.0,
@@ -827,6 +1042,10 @@ def main():
                          "each step (training-faithful; memory truncated to the window); "
                          "carried = O(1)/step incremental state updates via old_states "
                          "(exact for S2P2/SS2P2/PTP recursions; unbounded memory)")
+    ap.add_argument("--split-mode", choices=["intraday", "day"], default=None,
+                    help="default: the split the checkpoint was trained with")
+    ap.add_argument("--split-days", default=None,
+                    help="'n_train,n_val,n_test' for --split-mode day; default: the checkpoint's")
     args = ap.parse_args()
 
     out = Path(args.output_dir); out.mkdir(parents=True, exist_ok=True)
@@ -834,13 +1053,19 @@ def main():
     dl_kwargs = dict(num_workers=args.num_workers)
     if args.cache_dir:
         dl_kwargs["cache_dir"] = args.cache_dir
+    ck = torch.load(args.checkpoint, map_location=device, weights_only=False)
+    dl_kwargs.update(resolve_split(ck["config"], args.split_mode, args.split_days))
     _train_loader, val_loader, test_loader, event_mapping = create_bfnx_dataloaders(
         args.data_dir, args.batch_size, args.seq_length, args.stride, args.max_files, **dl_kwargs
     )
-    ck = torch.load(args.checkpoint, map_location=device, weights_only=False)
     cfg = ck["config"]; em = ck.get("event_mapping", event_mapping)
     model = create_volume_set_mtpp(em.num_events, cfg, device, use_volume=cfg.get("use_volume", True), intensity_type=cfg.get("intensity_type", "dynamic"))
     model.load_state_dict(ck["model_state_dict"]); model.to(device); model.eval()
+    if args.intf_mode:
+        if not getattr(model.decoder, "is_intf", False):
+            raise SystemExit("--intf-mode needs an ss2p2i checkpoint")
+        print(f"INTF_MODE override: trained as '{model.decoder.mode}', simulated as '{args.intf_mode}'", flush=True)
+        model.decoder.mode = args.intf_mode
 
     idx_to_event = getattr(em, "idx_to_event", None) or getattr(event_mapping, "idx_to_event", {})
     if not isinstance(idx_to_event, dict):
@@ -863,7 +1088,7 @@ def main():
         from .book_replay import parse_vocab
         from volume_set_mtpp.training.data_loader import _fixed_bfnx_event_names
         from .price_facts_v2 import parse_v2_file
-        _names = _fixed_bfnx_event_names()
+        _names = _fixed_bfnx_event_names(em.num_events)
         sf_vocab = parse_vocab({str(i): n for i, n in enumerate(_names)}, len(_names))
         _fp = sorted(_glob.glob(str(Path(args.data_dir) / "*.jsonl.gz")))[0]
         _s = parse_v2_file(_fp, {n: i for i, n in enumerate(_names)}, len(_names), 50000)
@@ -880,8 +1105,28 @@ def main():
     print("CONTEXT_MODE", "carried (O(1)/step incremental state, unbounded memory)"
           if carried else f"window ({args.seq_length} events, cold-start re-encode per step)", flush=True)
     first_batch = move_batch(next(iter(test_loader)), device)
+    exact_sampler = args.sampler == "thinning-exact" or args.calibrate_sampler == "thinning-exact"
+    if exact_sampler and not carried:
+        raise SystemExit("thinning-exact needs --context-mode carried")
+    # Warm starts: rollouts begin from a state carried over real history
+    # (test split for the measured rollout, calibration split for the probes).
+    warm_test = warm_cal = None
+    if args.warm_windows > 0:
+        if not exact_sampler:
+            raise SystemExit("--warm-windows is implemented for the thinning-exact sampler")
+        n_warm = 4 * args.rollout_sequences          # the calibration fallback pools up to 4x
+        warm_test, w_used = warm_carry_from_stream(
+            model.decoder, test_loader.dataset, args.rollout_sequences, args.warm_windows, device)
+        print(f"WARM_START test rollouts: {warm_test.shape[0]} sequences, {w_used} extra real "
+              f"windows of carried history before each", flush=True)
     rate_scale_k = 1.0
     cal_target = None
+    cal_fn = None
+    if args.calibrate_sampler == "thinning-exact":
+        def cal_fn(model, batch, device, steps, n_seq, duration, seed, **_kw):
+            return simulate_stream_thinning_exact(model, batch, device, steps, n_seq, seed,
+                                                  duration=duration, init_packed=warm_cal,
+                                                  burn_in=args.burn_in)
     if args.fixed_k is not None:
         rate_scale_k = float(args.fixed_k)
         model._sim_rate_k = rate_scale_k
@@ -898,18 +1143,23 @@ def main():
             cal_target = args.calibrate_rate
         cal_batch = move_batch(next(iter(cal_loader)), device)
         print(f"CALIBRATE_RATE target {cal_target:.4f} ev/s "
-              f"({'measured ' + args.calibrate_split + ' rate' if args.calibrate_rate < 0 else 'user target'})",
-              flush=True)
+              f"({'measured ' + args.calibrate_split + ' rate' if args.calibrate_rate < 0 else 'user target'})"
+              f" sampler={args.calibrate_sampler}", flush=True)
+        if args.warm_windows > 0 and cal_fn is not None:
+            warm_cal, w_used = warm_carry_from_stream(
+                model.decoder, cal_loader.dataset, n_warm, args.warm_windows, device)
+            print(f"WARM_START calibration probes: {warm_cal.shape[0]} sequences, {w_used} extra "
+                  f"real windows of carried history before each", flush=True)
         cal_kwargs = dict(horizon=args.dt_horizon, n_grid=args.dt_grid_points, carried=carried)
         rate_scale_k = calibrate_rate(
             model, cal_batch, device, cal_target,
-            probe_duration=args.calibrate_probe_duration, sampler_kwargs=cal_kwargs)
+            probe_duration=args.calibrate_probe_duration, sampler_kwargs=cal_kwargs, sim_fn=cal_fn)
         if args.calibrate_final_tol > 0:
             ver_dur = args.rollout_duration or args.calibrate_probe_duration
             try:
                 verify_calibration(model, cal_batch, device, cal_target, cal_kwargs,
                                    duration=ver_dur, n_seq=args.rollout_sequences,
-                                   tol=args.calibrate_final_tol)
+                                   tol=args.calibrate_final_tol, sim_fn=cal_fn)
             except RuntimeError as e:
                 # Escalation: a checkpoint whose closed-loop rate is heavy-tailed
                 # across sequences can pass small probes yet miss at full scale.
@@ -920,11 +1170,18 @@ def main():
                 rate_scale_k = calibrate_rate(
                     model, cal_batch, device, cal_target,
                     probe_duration=ver_dur, probe_seq=args.rollout_sequences,
-                    sampler_kwargs=cal_kwargs)
+                    sampler_kwargs=cal_kwargs, sim_fn=cal_fn)
                 verify_calibration(model, cal_batch, device, cal_target, cal_kwargs,
                                    duration=ver_dur, n_seq=args.rollout_sequences,
-                                   tol=args.calibrate_final_tol)
-    if args.sampler == "thinning":
+                                   tol=args.calibrate_final_tol, sim_fn=cal_fn)
+    if args.sampler == "thinning-exact":
+        print("SAMPLER thinning-exact (constant ceiling, no proposal cap, per-sequence clocks)", flush=True)
+        sim_marks, sim_dt, sim_cum = simulate_stream_thinning_exact(
+            model, first_batch, device, args.rollout_steps, args.rollout_sequences,
+            args.rollout_seed, duration=args.rollout_duration, init_packed=warm_test,
+            burn_in=args.burn_in)
+        final_thinning_stats = dict(LAST_THINNING_STATS)
+    elif args.sampler == "thinning":
         print("SAMPLER thinning (Ogata, SS2P2 closed-form bound)", flush=True)
         sim_marks, sim_dt, sim_cum = simulate_stream_thinning(
             model, first_batch, device, args.rollout_steps, args.rollout_sequences,
@@ -1020,6 +1277,11 @@ def main():
         "calibrate_split": args.calibrate_split if args.calibrate_rate != 0.0 else None,
         "match_durations": bool(args.match_durations),
         "rate_scale_k": rate_scale_k,
+        "calibrate_sampler": args.calibrate_sampler if cal_target is not None else None,
+        "warm_windows": args.warm_windows,
+        "burn_in": args.burn_in,
+        "intf_mode": getattr(model.decoder, "mode", None),
+        "thinning_stats": final_thinning_stats if args.sampler == "thinning-exact" else None,
         "return_proxy": "signed order flow of MO_* and IS_*_L1 per bucket (side b/a = bid/ask)",
         "headline": headline,
         "facts_real": facts_real,

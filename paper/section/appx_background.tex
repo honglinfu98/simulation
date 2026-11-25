@@ -17,9 +17,12 @@ where the published model uses a complex DPLR spectrum. The skip
 projection is learned, where the published model uses an identity residual
 with diagonal feedthrough. The dynamics gates are conditioned at the end of
 each interval rather than at its start. Between events, inter-layer inputs
-are held at their last-event values. \ssppp{} keeps everything up to and
-including $h_t$ and replaces only the heads. It also differs in training,
-since only \ssppp{} trains with carried state (Section~\ref{sec:setup}).
+are held at their last-event values. \ssppp{} drops this last deviation
+and reads the layer below at the query time
+(Section~\ref{subsec:model}). It keeps the rest of the backbone, replaces
+the heads, and adds the interference channel to the rate head. It also
+differs in training, since only \ssppp{} trains with carried state
+(Section~\ref{sec:setup}).
 
 \subsection{Extended related work}
 \label{appx:bg-related}

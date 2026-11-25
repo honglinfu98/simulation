@@ -132,10 +132,12 @@ def main():
     ap.add_argument("--bucket-seconds", type=float, default=1.0)
     ap.add_argument("--output-dir", required=True)
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--event-schema", type=int, choices=[62, 68], default=None,
+                    help="event vocabulary (default: $BFNX_EVENT_SCHEMA, else 68)")
     args = ap.parse_args()
 
     out = Path(args.output_dir); out.mkdir(parents=True, exist_ok=True)
-    names = _fixed_bfnx_event_names()
+    names = _fixed_bfnx_event_names(args.event_schema)
     K = len(names)
     name_to_idx = {n: i for i, n in enumerate(names)}
     idx_to_event = {str(i): n for i, n in enumerate(names)}

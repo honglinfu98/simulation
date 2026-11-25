@@ -9,6 +9,10 @@ Inverts the TFOW event constructor's semantics (event_construction_chunked.py):
   LO_{side}_Lk : depth added at level k (no touch move).
   IS_{side}_Lk : insertion k ticks INSIDE the previous spread past `side`'s
                  best -> touch improves by k ticks (clamped to spread-1).
+  {LO,CO}_{side}_OUT : change beyond the ladder's last level -> no effect on
+                 the replayed top-of-book ladder.
+  IS_{side}_OUT : improvement of more than K ticks, replayed as K + 1 ticks
+                 (the smallest improvement the type covers; clamped as above).
 
 Assumptions (documented in the paper; applied symmetrically to real and
 simulated streams): dense 1-tick ladder for the top 10 levels; promoted/
@@ -25,16 +29,25 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-_NAME_RE = re.compile(r"^(MO|CO|LO|IS)_([ba])_L(\d+)$")
+_NAME_RE = re.compile(r"^(MO|CO|LO|IS)_([ba])_(?:L(\d+)|(OUT))$")
 
 
 def parse_vocab(idx_to_event: Dict, k: int) -> List[Optional[Tuple[str, str, int]]]:
-    """Map channel index -> (kind, side, level); side 'b'=bid, 'a'=ask."""
-    out: List[Optional[Tuple[str, str, int]]] = []
+    """Map channel index -> (kind, side, level); side 'b'=bid, 'a'=ask.
+
+    An out-of-K type (``*_OUT``) gets level K + 1, K being the largest numbered
+    level of the vocabulary: one past the last level."""
+    parsed = []
     for i in range(k):
         name = idx_to_event.get(str(i), idx_to_event.get(i, ""))
-        m = _NAME_RE.match(name)
-        out.append((m.group(1), m.group(2), int(m.group(3))) if m else None)
+        parsed.append(_NAME_RE.match(name))
+    k_max = max((int(m.group(3)) for m in parsed if m and m.group(3)), default=0)
+    out: List[Optional[Tuple[str, str, int]]] = []
+    for m in parsed:
+        if not m:
+            out.append(None)
+        else:
+            out.append((m.group(1), m.group(2), int(m.group(3)) if m.group(3) else k_max + 1))
     return out
 
 
@@ -135,7 +148,8 @@ class Book:
             self.ask_px -= k
 
     def apply_event_set(self, items: List[Tuple[str, str, int, float]]) -> None:
-        """Apply one timestamp's events in matching-engine order MO->IS->CO->LO."""
+        """Apply one timestamp's events in matching-engine order MO->IS->CO->LO.
+        An LO/CO beyond the ladder's last level (out-of-K) leaves it unchanged."""
         order = {"MO": 0, "IS": 1, "CO": 2, "LO": 3}
         for kind, side, level, vol in sorted(items, key=lambda e: (order[e[0]], e[2])):
             if vol <= 0:
@@ -144,6 +158,8 @@ class Book:
                 self.apply_mo(side, vol)
             elif kind == "IS":
                 self.apply_is(side, level, vol)
+            elif level > self.L:
+                continue
             elif kind == "CO":
                 self.apply_co(side, level, vol)
             else:

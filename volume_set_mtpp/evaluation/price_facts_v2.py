@@ -35,7 +35,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from volume_set_mtpp.training.data_loader import _fixed_bfnx_event_names
+from volume_set_mtpp.training.data_loader import (
+    _fixed_bfnx_event_names, _IGNORED, EventColumns, LEGACY_EVENT_TYPES, use_checkpoint_event_schema)
 from volume_set_mtpp.models.volume_set_mtpp import create_volume_set_mtpp
 from .world_model_diagnostics import get_device, save_json, style_ax, savefig
 from .stylized_facts import all_facts
@@ -44,7 +45,14 @@ from .book_replay import Book, parse_vocab
 
 
 def parse_v2_file(path: str, name_to_idx: Dict[str, int], k: int, max_events: int):
-    """One new-format JSONL(.gz) file -> arrays incl. recorded book truth."""
+    """One new-format JSONL(.gz) file -> arrays incl. recorded book truth.
+
+    k is the size of the fixed vocabulary (68 or 62 types); events map to
+    columns as in the data loader (EventColumns): levels beyond K go to the
+    out-of-K types of the 68-type vocabulary, whose volume is the sum over the
+    record.  name_to_idx is kept for the call signature and must be the
+    vocabulary of size k."""
+    columns = EventColumns(k)
     op = gzip.open(path, "rt") if path.endswith(".gz") else open(path)
     ts, marks, vols = [], [], []
     mid, spread, b_depth, a_depth, gaps = [], [], [], [], []
@@ -58,11 +66,17 @@ def parse_v2_file(path: str, name_to_idx: Dict[str, int], k: int, max_events: in
                 continue
             m = np.zeros(k, dtype=bool)
             v = np.zeros(k, dtype=np.float32)
+            kept = False
             for e in evs:
-                idx = name_to_idx.get(f"{e['event_type']}_{e['side']}_L{e['level']}")
-                if idx is not None:
+                idx = columns.column(e)
+                if idx == _IGNORED:    # 62-type: LO/CO beyond level K is not an event
+                    continue
+                kept = True
+                if idx >= 0:
                     m[idx] = True
-                    v[idx] = float(e["volume"])
+                    v[idx] = (v[idx] if idx >= LEGACY_EVENT_TYPES else 0.0) + float(e["volume"])
+            if not kept:
+                continue
             ts.append(d["timestamp"] / 1e9)
             marks.append(m); vols.append(v)
             mid.append(float(ls["mid"]))
@@ -164,7 +178,7 @@ def main():
 
     out = Path(args.output_dir); out.mkdir(parents=True, exist_ok=True)
     device = get_device(args.device)
-    names = _fixed_bfnx_event_names()
+    names = _fixed_bfnx_event_names(use_checkpoint_event_schema(args.checkpoint))
     k = len(names)
     name_to_idx = {n: i for i, n in enumerate(names)}
     vocab = parse_vocab({str(i): n for i, n in enumerate(names)}, k)

@@ -26,7 +26,7 @@ Fano factor of bucketed arrival counts, $F(\Delta)=\mathrm{Var}(N_\Delta)/
 \mathbb{E}[N_\Delta]$, rises from ${\sim}40$--$70$ at $\Delta=1$\,s to
 ${\sim}400$--$1500$ at $50$\,s on the three assets, and every calibrated
 model under-disperses by one to two orders of magnitude at the long end.
-This section explains the cause, states the change to \ssppp{} that
+This section explains the cause, states the change to \sspppsix{} that
 removes it, and reports the result. The change replaces the learned rate
 head with a linear Hawkes ground whose two free scalars, the branching
 ratio and the mean rate, are set in closed form rather than learned. The
@@ -56,7 +56,7 @@ in $n$ moves $F(\infty)$ by a factor of two to four, while the likelihood,
 dominated by short gaps, is nearly flat in $n$. Maximum likelihood therefore cannot be expected to recover dispersion at
 this precision as a by-product.
 
-Three measurements on the \ssppp{} checkpoints of
+Three measurements on the \sspppsix{} checkpoints of
 Section~\ref{sec:experiments} locate the gap. First, the bounded head is
 not reliably self-exciting. Injecting one extra event into real histories
 and integrating the extra intensity over $20$\,s gives a median response
@@ -107,7 +107,7 @@ no dependence on any normalization convention.
   $\mu_0:=r(1-n)$ for the training-split rate $r$ makes the free-running
   mean rate equal to $r$ by construction. The calibration multiplier of
   Section~\ref{sec:calibration} then lands at $\kappa\in[1.01,1.02]$ on
-  every checkpoint, against $\kappa\in[0.55,0.72]$ for \ssppp{}.
+  every checkpoint, against $\kappa\in[0.55,0.72]$ for \sspppsix{}.
 \item[(G3)] \textbf{Exact compensator.} Over a gap of length $\Delta_i$,
   \[
   \int_{t_{i-1}}^{t_i}\lambda\,dt
@@ -141,7 +141,7 @@ self-contained scalar Hawkes process and the marks are a coloring of its
 ticks. Coloring cannot change the number of ticks, so every count
 statistic, including the whole Fano curve, is a fixed function of
 $(a,\omega,n)$ for any mark parameters, training seed, or training path.
-Fact (iii) is the simulation-side guarantee that \ssppp{} lacks. With a
+Fact (iii) is the simulation-side guarantee that \sspppsix{} lacks. With a
 shared state driving both heads, marks steer future rates and dispersion
 becomes a property of the trained weights. The factorized form is that of
 \citet{chang2024probabilistic}; the parametric separation, the type-blind
@@ -245,7 +245,7 @@ properties follow from the construction and we observe all three. The
 time NLL and the rescaled-gap KS statistic are identical across mark
 seeds within an asset, because the frozen ground owns the time law. The
 dispersion curve has a seed standard deviation of $2$--$8\%$ at short
-scales, against $\pm217$ at $50$\,s for \ssppp{} on SOL, because by fact
+scales, against $\pm217$ at $50$\,s for \sspppsix{} on SOL, because by fact
 (iii) it is a function of six numbers. The calibration multiplier is
 $1.01$--$1.02$ on every checkpoint, because of the pin.
 
@@ -259,15 +259,15 @@ $1.01$--$1.02$ on every checkpoint, because of the pin.
  & model & ACC & time NLL & $\kappa$ & $F(\Delta)$, $\Delta\in\{1,2,5,10,20,50\}$\,s \\
 \midrule
 BTC & real   & & & & $[55,\ 85,\ 157,\ 258,\ 433,\ 900]$ \\
-    & \ssppp{} & $0.448$ & & $0.55$--$0.72$ & $F(1)=17$; $F(50)\in\{29,50,361\}$ by seed \\
+    & \sspppsix{} & $0.448$ & & $0.55$--$0.72$ & $F(1)=17$; $F(50)\in\{29,50,361\}$ by seed \\
     & linear ground & $0.428$ & $-3.43$ & $1.019$ & $[101,\ 162,\ 283,\ 422,\ 618,\ 1007]$ \\
 \midrule
 ETH & real   & & & & $[79,\ 125,\ 245,\ 417,\ 748,\ 1571]$ \\
-    & \ssppp{} & $0.345$ & & $0.55$--$0.72$ & $F(1)\approx27$; $F(50)\approx110$ (seed mean) \\
+    & \sspppsix{} & $0.345$ & & $0.55$--$0.72$ & $F(1)\approx27$; $F(50)\approx110$ (seed mean) \\
     & linear ground & $0.326$ & $-3.65$ & $1.016$ & $[67,\ 110,\ 210,\ 349,\ 585,\ 1170]$ \\
 \midrule
 SOL & real   & & & & $[42,\ 59,\ 95,\ 142,\ 233,\ 433]$ \\
-    & \ssppp{} & $0.192$ & $-2.91$ & $0.55$--$0.72$ & $F(1)=15$; $F(50)=238$, sd $\pm217$ by seed \\
+    & \sspppsix{} & $0.192$ & $-2.91$ & $0.55$--$0.72$ & $F(1)=15$; $F(50)=238$, sd $\pm217$ by seed \\
     & linear ground & $0.195$ & $-3.04$ & $1.014$ & $[31,\ 46,\ 80,\ 126,\ 208,\ 423]$ \\
 \bottomrule
 \end{tabular}}
@@ -275,7 +275,7 @@ SOL & real   & & & & $[42,\ 59,\ 95,\ 142,\ 233,\ 433]$ \\
 conditional type accuracy (mean of three seeds); time NLL is the
 timing term per event (lower is better; identical across mark seeds for
 the linear ground). Real curves are the equal-duration-matched values of
-the evaluation protocol. \ssppp{} entries are from the checkpoints of
+the evaluation protocol. \sspppsix{} entries are from the checkpoints of
 Section~\ref{sec:experiments}.}
 \label{tab:fano-results}
 \end{table}
@@ -287,24 +287,24 @@ Section~\ref{sec:experiments}.}
 % would replace the last column; regenerate from the same JSONs.
 
 On SOL the assembled model is within $25\%$ of the real curve at $1$\,s and
-within $2\%$ at $50$\,s, with type accuracy at or above the \ssppp{}
+within $2\%$ at $50$\,s, with type accuracy at or above the \sspppsix{}
 baseline. On ETH the shape is right and the level is $15$--$26\%$ low. On
 BTC the model now over-disperses at short scales, by $1.8\times$ at $1$\,s
 converging to $1.1\times$ at $50$\,s; the $n^\star=0.9925$ selection was
 arbitrated against a tuning reference that is hotter at short scales than
 the equal-duration real curve of the final evaluation, and a half-step
-toward $n=0.99$ would center it. These misses are within a factor of two, where \ssppp{} was
+toward $n=0.99$ would center it. These misses are within a factor of two, where \sspppsix{} was
 $15$--$30\times$ low. The timing likelihood also improves. On SOL the moment-fitted ground
-reaches $-3.04$ nats per event against $-2.91$ for the trained \ssppp{}
+reaches $-3.04$ nats per event against $-2.91$ for the trained \sspppsix{}
 head and $-2.23$ for the same ground trained by maximum likelihood, so
 the likelihood-trained ground sat in a poor spectral optimum that the
 count regression computes past.
 
-Type accuracy on BTC and ETH is $2$pp below \ssppp{}. In the factorized
+Type accuracy on BTC and ETH is $2$pp below \sspppsix{}. In the factorized
 model the timing terms reach only the ground, so the backbone receives no
 gradient from event times, and we attribute the gap to that missing
 signal rather than to window length, since the $4096/48$ recipe raised
-\ssppp{}'s own accuracy by $0.4$pp. Two attempts to recover it illustrate
+\sspppsix{}'s own accuracy by $0.4$pp. Two attempts to recover it illustrate
 what the separation buys. A bounded multiplicative gate on the ground,
 read from $h_t$, restores the timing gradient and improves SOL accuracy to
 $0.197$ and the KS statistic from $0.23$ to $0.19$, but it reopens the
@@ -325,7 +325,7 @@ $22$ vs.\ $163$), which is the gate's target rather than the ground's, and
 the gate is only usable once its seed variance is controlled, by a smaller
 bound or by training it against the dispersion loss. The ground has no
 closed-form ceiling, so the exact-thinning argument of
-Section~\ref{subsec:training} is replaced by the monotone bound (G4).
+Section~\ref{subsec:simcal} is replaced by the monotone bound (G4).
 Finally, the branching ratio and spectrum are per-asset constants; the
 $4\times$ difference in $F(\infty)$ between SOL ($n\approx0.95$) and BTC
 ($n\approx0.97$) tracks the tick regime, and a model that must transfer

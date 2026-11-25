@@ -33,7 +33,7 @@ import time
 import torch
 
 from volume_set_mtpp.models.volume_set_mtpp import create_volume_set_mtpp
-from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders
+from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders, use_checkpoint_event_schema
 
 
 def move_batch(batch, device):
@@ -79,6 +79,7 @@ def main():
     device = torch.device(args.device if torch.cuda.is_available() or args.device == 'cpu' else 'cpu')
 
     ck = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
+    use_checkpoint_event_schema(ck)   # load the data in the donor's event vocabulary
     cfg = copy.deepcopy(ck['config'])
     assert cfg.get('decoder_type') == 'lgm', cfg.get('decoder_type')
     assert int(cfg.get('lgm_gen_rank', 0)) == 0, 'donor already has a generator'

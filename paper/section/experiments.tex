@@ -1,7 +1,21 @@
-\section{Experiments}
+% APPENDIX B since 2026-11-19 (it was Section 4 of the main text before the
+% paper was re-positioned around the interference-channel model). Every
+% result here belongs to the earlier configuration, written \sspppsix. The
+% main-text experiments are in section/experiments_full.tex.
+\section{Three-asset benchmark of the earlier configuration}
 \label{sec:experiments}
 
-We compare \ssppp{} with six baselines on four questions: how well each
+This appendix reports the benchmark that preceded the model of
+Section~\ref{sec:method}. Its subject is \sspppsix{}: the softmin-bounded
+rate head with $z_{\max}=6$ and the rate-neutral mark head on the same
+backbone, without the interference channel and with inter-layer inputs
+held between events. It was trained with the right-endpoint compensator,
+$\log\lambda$ at typed arrivals only, and cold-start validation, and it
+was simulated without a burn-in. It is the only configuration of our
+decoder that has been run on all three assets against all baselines, and
+it is the reference row \sspppsix{} of Table~\ref{tab:eth}.
+
+We compare \sspppsix{} with six baselines on four questions: how well each
 model predicts the next event, how realistic its closed-loop roll-outs are,
 whether its mean rate can be calibrated and verified, and what it costs to
 train and sample.
@@ -10,7 +24,7 @@ train and sample.
 \label{sec:setup}
 \paragraph{Datasets.}
 Each asset's seven days give seven daily segments per split
-(Section~\ref{subsec:event-construction}). The test segments cover roughly
+(Appendix~\ref{subsec:event-construction}). The test segments cover roughly
 the last two to six hours of each day. The validation-split rates are
 $38.3$, $47.9$, and $24.0$ events/s for BTC, ETH, and SOL. These are
 production rates; we did not subsample the streams.
@@ -29,12 +43,12 @@ port of the published configuration, verified at the value level against
 the official code. All models share the input embedding, the likelihood
 with its right-endpoint compensator, the optimizer, the windows, and the
 number of gradient steps (Section~\ref{subsec:training}); as a consequence,
-\spppub{} does not follow the published training recipe. Only \ssppp{}
+\spppub{} does not follow the published training recipe. Only \sspppsix{}
 trains with carried state. The baselines draw the windows in shuffled
 order and start each window from the initial state. \spppu{}, LSTM,
 \nhp{}, and SAHP factorize the intensity into a rate and a mark head as
-\ssppp{} does, but each of their heads reads half of the hidden state,
-whereas \ssppp{} feeds all of $h_t$ to both heads.
+\sspppsix{} does, but each of their heads reads half of the hidden state,
+whereas \sspppsix{} feeds all of $h_t$ to both heads.
 
 \paragraph{Training and evaluation protocol.}
 Each model trains per asset with three seeds. At these event rates a
@@ -66,7 +80,7 @@ state.
 % duplicate of Section 3.4 (Exact thinning), which now carries the claim.]
 \item \textbf{Calibration}: every model except SAHP (\dag;
   Section~\ref{sec:simulation}) is calibrated to the validation-split rate
-  and verified within 15\% (Section~\ref{subsec:training}). Calibration
+  and verified within 15\% (Section~\ref{subsec:simcal}). Calibration
   uses the shared inversion sampler so that outcomes are comparable across
   models. Checkpoints that fail verification are excluded from the
   simulation comparison, and we report the failures as results.
@@ -90,7 +104,7 @@ seconds (60\,s horizon).}
 
 \subsection{Prediction Quality}
 \label{sec:prediction}
-Table~\ref{tab:multiasset} reports the prediction results. \ssppp{} has the
+Table~\ref{tab:multiasset} reports the prediction results. \sspppsix{} has the
 best NLL and the best type accuracy on two of the three assets, so bounding
 the intensity did not reduce predictive performance in these experiments.
 On SOL it wins on both metrics ($0.27$ vs.\ $0.38$ NLL; $0.192$ vs.\
@@ -135,7 +149,7 @@ direction. They drift hot and fail verified calibration on 6 and 3 of their
 checkpoints that pass are erratic in closed loop, with roll-out Fano
 relative errors of $0.27$, $2.2$, and $6.0$.
 
-Four models pass calibration on every checkpoint. Among them, \ssppp{} has
+Four models pass calibration on every checkpoint. Among them, \sspppsix{} has
 the lowest relative error in 13 of the 36 asset--fact cells, more than any
 baseline (\nhp{} 12, PCT-LSTM 9, LSTM 3; a tie counts for each tied model).
 It leads the tail and memory facts F3, F4, F8, and F9 on both BTC and ETH.
@@ -157,13 +171,13 @@ at 50\,s. \nhp{} leads the short-lag facts F1, F6, and F10 on BTC and ETH
 but misses the decay there, with F8 errors of $5.6$ and $6.2$. PCT-LSTM is
 closest on F2 for BTC and ETH and on F7 for ETH and SOL, yet it has the
 weakest type accuracy of the four. Prediction and simulation quality are
-therefore separate axes. No baseline wins both, and \ssppp{} is the only
+therefore separate axes. No baseline wins both, and \sspppsix{} is the only
 model we tested that tracks burst structure while predicting at the top of
 the table.
 
 \subsection{Calibratability}
 \label{sec:calibratability}
-\ssppp{} verifies on \emph{all nine} checkpoints. \spppu{} verifies on 3 of
+\sspppsix{} verifies on \emph{all nine} checkpoints. \spppu{} verifies on 3 of
 9 and on none of the SOL checkpoints (Table~\ref{tab:caloutcomes}). Every
 failure we report reproduces under deterministic seeds with bit-identical
 retry brackets.
@@ -178,7 +192,7 @@ retry brackets.
 asset; bold: failures) and cost on one GPU: training step on
 $64\times1024$ events (scan for the \sppp{} family, speedup over its
 loop) and simulated events per wall-second ($8\times60$\,s roll-outs;
-\ssppp{}: inversion\,/\,thinning). \dag\,Not calibrated (protocol);
+\sspppsix{}: inversion\,/\,thinning). \dag\,Not calibrated (protocol);
 \spppub{} was not timed.}
 \label{tab:caloutcomes}\label{tab:speed}
 \end{minipage}\hfill
@@ -192,11 +206,11 @@ on SOL.}
 \end{minipage}
 \end{figure}
 
-The \ssppp{} checkpoints behave as Section~\ref{subsec:training} predicts.
+The \sspppsix{} checkpoints behave as Section~\ref{subsec:simcal} predicts.
 At $\kappa=1$ every probe ran at $2.6$--$5.9\times$ its target. Every
 checkpoint calibrated to $\kappa\in[0.545,0.723]$, below one, which is the
 direction the right-endpoint compensator's rate inflation implies. Every
-\ssppp{} probe ladder we ran was monotone in $\kappa$.
+\sspppsix{} probe ladder we ran was monotone in $\kappa$.
 
 Figure~\ref{fig:ladder} shows the \spppu{} failures. On the failing BTC
 checkpoint, moving $\kappa$ by $8\times10^{-4}$ carried the probe rate
@@ -205,14 +219,14 @@ $38.3$. Repeat probes at the same $\kappa$ differed by tens of percent, and
 the full-scale verification missed by 22\%. On SOL the probe landed within
 tolerance ($25.1$\,ev/s, target $24.0$), yet the full-scale roll-out at the
 same $\kappa$ ran at $58.2$\,ev/s. This sensitivity is consistent with the
-near-critical mechanism of Section~\ref{subsec:training}. No multiplier we
-tried passed verification, while the \ssppp{} response crossed the same
+near-critical mechanism of Section~\ref{subsec:simcal}. No multiplier we
+tried passed verification, while the \sspppsix{} response crossed the same
 targets smoothly on every asset. The faithful \spppub{} port free-runs
 $14$--$19\times$ hot at $\kappa=1$ and fails on 3 of 9 checkpoints with the
 same signatures, a non-monotone BTC ladder and SOL probe--verification
 mismatches of up to 44\%, so the instability is not an artifact of our
 variant. Neither these failures nor the \spppu{} expected-time tail
-(Section~\ref{sec:prediction}) appeared with \ssppp{} in any run we report.
+(Section~\ref{sec:prediction}) appeared with \sspppsix{} in any run we report.
 This is an empirical regularity, not a theorem. Without separate ablations
 of the gate, the $\tanh$ bound, the cap, the $\varsigma$ initialization,
 and carried-state training, we cannot attribute it to any one of them.
@@ -224,7 +238,7 @@ The parallel scan of Section~\ref{subsec:training} matches the
 discrepancy we observed is $2\!\times\!10^{-4}$. It cuts the training step
 from $3.5$\,s to ${\sim}0.06$\,s, a $60\times$ speedup over the loop and
 $73\times$ over \nhp{} (Table~\ref{tab:speed}; ETH checkpoints). We trained
-the reported ETH and SOL \ssppp{} and \spppu{} checkpoints with the loop
+the reported ETH and SOL \sspppsix{} and \spppu{} checkpoints with the loop
 and their BTC counterparts with the scan.
 % AUTHOR ACTION REQUIRED: confirm from the cluster train.log/config.json of
 % experiments/ma_cbse/btc/{ss2p2-full,s2p2}-s*/train that the BTC re-runs used

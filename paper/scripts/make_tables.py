@@ -22,7 +22,7 @@ T975 = {2: 12.706, 3: 4.303}
 MODELS = ["nhp", "lstm", "sahp", "pct-lstm", "s2p2", "s2p2-pub", "ss2p2-full"]
 LABEL = {"nhp": r"\nhp{}", "lstm": "LSTM", "sahp": r"SAHP\,\dag",
          "pct-lstm": "PCT-LSTM", "s2p2": r"\spppu{}", "s2p2-pub": r"\spppub{}",
-         "ss2p2-full": r"\ssppp{}"}
+         "ss2p2-full": r"\sspppsix{}"}   # the z_max = 6 configuration (Appendix B)
 COINS = ["btc", "eth", "sol"]
 COIN_LABEL = {"btc": "BTC", "eth": "ETH", "sol": "SOL"}
 

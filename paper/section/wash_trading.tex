@@ -16,14 +16,14 @@ trades with DBSCAN on (time, amount) and qualified a cluster by a net
 position near zero and a net profit at or below zero. Its weakness is that
 organic self-excitation also produces tight clusters of similar-size
 trades, so clustering alone cannot separate wash activity from algorithmic
-bursts. \ssppp{} models organic burstiness through its conditional
+bursts. \sspppsix{} models organic burstiness through its conditional
 intensity, has no wall-clock input, and types each book change as LO, CO,
-MO, or IS on a side. Surprise under \ssppp{} is therefore surprise after
+MO, or IS on a side. Surprise under \sspppsix{} is therefore surprise after
 self-excitation has been accounted for, and activity aligned to a schedule
 is unexplained by construction. We build a two-layer detector on this
 property. The online layer is the differential 3S residual of the companion
 manuscript \citep{fu2026tfow}, computed per event and per event-type subset
-from the \ssppp{} compensator. The attribution layer is a catalogue of
+from the \sspppsix{} compensator. The attribution layer is a catalogue of
 probabilistic queries in the sense of \citet{chang2024probabilistic},
 evaluated at triggering events and scored on the realized path. This
 section states the queries, the online statistics and the catalogue as
@@ -49,7 +49,7 @@ trigger set. The query is conditioned on the history up to and including
 the trigger, so the backbone state is the right limit $h_{t_0^+}$. The
 hitting time of $A$ after the trigger is
 $\tau_A:=\inf\{t_i>t_0:\ e_i\in A\}$. The importance-sampled estimators of
-\citet{chang2024probabilistic} carry over to \ssppp{} unchanged. For a
+\citet{chang2024probabilistic} carry over to \sspppsix{} unchanged. For a
 query that excludes a set $Z$, the proposal $q_Z$ has ground intensity
 $\lambda(t)(1-p_Z(t))$ and draws marks from the restricted categorical.
 For any path without $Z$ events the density ratio against the model is
@@ -281,7 +281,7 @@ controls, processed identically. Daily event counts range from $56$k
 $1.2$M (BTC, 25 Oct) to $3.5$M (ETH, 26 Oct) for the controls.
 
 \paragraph{Splits.}
-For every pair, days 16--22 train the reference \ssppp{}, days 23--25 are
+For every pair, days 16--22 train the reference \sspppsix{}, days 23--25 are
 the reference days that set every threshold, and days 26--29 are the
 suspect days. The reference is the pair itself, so a practice that runs
 every day at a constant rate is normalized away. The design detects a
@@ -289,7 +289,7 @@ change between the reference and suspect days and, through the matched
 counts, the absolute level of each signature.
 
 \paragraph{Model.}
-We train \ssppp{} with two layers, hidden size 64, a categorical mark
+We train \sspppsix{} with two layers, hidden size 64, a categorical mark
 head, a weight-norm cap of 6 and a rate head initialized at the measured
 rate, for 12 epochs with TBPTT and the parallel scan on windows of 1024
 events. Scoring runs the model once over each day in chunks of 1024 events

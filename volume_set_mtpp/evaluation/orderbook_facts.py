@@ -36,7 +36,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders, _fixed_bfnx_event_names
+from volume_set_mtpp.training.data_loader import (
+    create_bfnx_dataloaders, _fixed_bfnx_event_names, use_checkpoint_event_schema)
 from volume_set_mtpp.models.volume_set_mtpp import create_volume_set_mtpp
 from .world_model_diagnostics import get_device, save_json
 from .stylized_facts import simulate_stream, acf
@@ -160,7 +161,8 @@ def main():
 
     out = Path(args.output_dir); out.mkdir(parents=True, exist_ok=True)
     device = get_device(args.device)
-    names = _fixed_bfnx_event_names()
+    # the checkpoint's event vocabulary, for the raw files and the loaders below
+    names = _fixed_bfnx_event_names(use_checkpoint_event_schema(args.checkpoint))
     name_to_idx = {n: i for i, n in enumerate(names)}
     vocab = parse_vocab({str(i): n for i, n in enumerate(names)}, len(names))
 

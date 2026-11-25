@@ -1,38 +1,39 @@
 \section{Discussion and Conclusion}
 \label{sec:conclusion}
 
-On three assets, \ssppp{} has the best NLL and accuracy on SOL and ETH,
-ties the best BTC marks, and leads five of twelve stylized facts. It
-calibrated smoothly and verified on all nine checkpoints. The uncapped
-\sppp{} decoders reproducibly fail this process-fidelity gate
-\citep{kumar2025f2sp}, with near-critical sensitivity to rescaling:
-\spppu{} on 6 of 9 checkpoints (all three on SOL) and the faithful port
-\spppub{} on 3~of~9. The bound cost little, since prediction held and
-exact thinning runs far above real time.
+\ssppp{} puts three things in one decoder: a rate with a closed-form
+ceiling, a signed channel through which pairs of arrivals reinforce or
+cancel, and marks that cannot change the total rate. Training it on the
+function that the sampler evaluates, with an exact compensator per gap and
+carried state, gave on ETH a better likelihood than every baseline and
+than our earlier configuration, rescaled gaps that are close to
+exponential, and, on the checkpoint that calibrates, closed-loop count
+dispersion within a factor of three of real order flow from 1 to 50\,s,
+where the earlier configuration was low by an order of magnitude at the
+long end.
 
-The fitted compensator also serves detection. Section~\ref{sec:appx-wash}
-evaluates seven probabilistic wash-trading queries and the differential
-3S statistics on the rescaled gaps of \ssppp{} over 14 days of Kraken
-order flow for ten pairs screened as wash candidates and three controls.
-The planted millisecond practices are recovered on the suspects, and the
-real data show periodic insert-then-own-fill shapes at round sizes on
-CFG, PLUME, SXT, ZAMA and PRO, clocked one-size volume bots on ZRX and
-DEEP, and multi-minute one-sided sweeps on ZAMA, while the controls show
-that the second-order exceedance is specific to the thin pairs. The public
-feed cannot distinguish a self-match from a marketable limit order
-reported before its fill, so these are signatures, not proven wash
-trades.
+The same experiments set the limits of the claim. The dispersion gain
+belongs to the looser cap and the training, since the no-channel arm
+shares it. The channel carries a large signal on real histories, where
+direction persists beyond what the mark head predicts, and almost none in
+the model's own samples, where by construction it has mean zero; until the
+sampled marks reproduce that persistence, the channel is a diagnostic of
+what the marks miss more than a source of dispersion. And at $z_{\max}=14$
+the closed-loop rate is steep in the calibration constant, so only one of
+three seeds passes a verification that the earlier configuration passed
+on nine of nine checkpoints. The ceiling keeps every roll-out finite; it does not make the mean
+rate easy to set.
 
-The study has limits. We use three streams from one crypto venue, we
-score order-flow statistics rather than price paths, and the utility of
-training on synthetic data \citep{ang2026ctbench} is untested. The
-guarantee is boundedness rather than realism. The LSTM is stable yet
-near-Poisson, \ssppp{} leaves a Fano gap that Section~\ref{sec:fano-gap}
-closes to within a factor of two by replacing the learned rate head with a
-moment-fitted linear ground, and \nhp{} keeps the BTC likelihood lead. The attribution of the gains to individual components,
-including carried-state training, awaits ablations. Agent-conditioned
-marks, which cannot violate the ceiling, remain open. For the detection
-study, the open items are a clean-venue reference for the same assets,
-size as a modelled mark so that the matched rules become likelihood
-terms, and account-level data for the qualification stage that the
-public feed cannot supply.
+Three further limits apply. The model of Section~\ref{sec:method} has
+been trained on one asset and one venue; BTC and SOL are covered only by
+the earlier configuration (Appendix~\ref{sec:experiments}). We score
+order-flow statistics, not price paths. The baselines were not retrained
+under the quadrature likelihood. The next steps are a sweep of the cap
+under the new training, a mark head that reads the channel state, and the
+remaining assets. Two results in the appendix bear on the same questions
+from another side. A moment-fitted linear ground reaches comparable
+dispersion on three assets with $\kappa\approx1$ on every checkpoint, at
+the cost of the ceiling (Appendix~\ref{sec:fano-gap}), and the fitted
+compensator of the earlier configuration supports wash-trading queries on
+Kraken order flow (Appendix~\ref{sec:appx-wash}).
+\label{end:main}

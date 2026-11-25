@@ -30,6 +30,22 @@ try:
 except Exception:
     LGMSetDecoder = None
 try:
+    from .ss2p2i_decoder import SS2P2InterferenceDecoder  # SS2P2 + interference channel in the rate
+except Exception:
+    SS2P2InterferenceDecoder = None
+
+
+_GL_CACHE: Dict[int, Tuple[torch.Tensor, torch.Tensor]] = {}
+
+
+def _gauss_legendre(n: int) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Gauss-Legendre nodes and weights on [-1, 1] (float64, CPU; cached)."""
+    if n not in _GL_CACHE:
+        import numpy as _np
+        xs, ws = _np.polynomial.legendre.leggauss(int(n))
+        _GL_CACHE[n] = (torch.from_numpy(xs.copy()), torch.from_numpy(ws.copy()))
+    return _GL_CACHE[n]
+try:
     from .lstm_decoder import LSTMDecoder
 except Exception:
     LSTMDecoder = None
@@ -461,6 +477,41 @@ class VolumeSetMTPP(PPModel):
                      / delta[:, : self.half_h_size].clamp_min(1e-4)).sum(dim=1)
         return rho.mean()
 
+    def gap_compensators(self, right_states, gaps, n_nodes: int, decades: float):
+        """Per-gap compensator int_0^{gap} lambda(u) du by quadrature.
+
+        right_states [B, M, D]: packed right state each gap starts from;
+        gaps [B, M] >= 0: gap lengths.  Returns [B, M].
+
+        Nodes are log-spaced inside the gap: n_nodes Gauss-Legendre points in
+        x = ln u over [ln(gap * 10^-decades), ln gap], where a rate that
+        relaxes after an event is smooth; the first sliver [0, gap *
+        10^-decades] is a rectangle at the first node.  Between events the
+        backbone and the interference state both relax in closed form
+        (decoder.hidden_from_right), so every node is exact and independent of
+        the others.  Measured on rates of the model's form (relaxing
+        transients of 1 ms to 2 s plus the squared channel): 8 nodes over 3
+        decades are within 1% per gap with no systematic sign; 32 nodes over 5
+        decades within 0.01%.
+        """
+        dec = self.decoder
+        if not hasattr(dec, "hidden_from_right") or getattr(dec, "is_lgm", False) \
+                or not getattr(dec, "is_ss2p2", False):
+            raise NotImplementedError("quadrature compensator needs an SS2P2-family decoder "
+                                      "with hidden_from_right")
+        xs, ws = _gauss_legendre(n_nodes)
+        half = 0.5 * float(decades) * math.log(10.0)
+        x = half * (xs + 1.0) - 2.0 * half                    # ln(u / gap) in (-decades ln 10, 0)
+        rel = torch.exp(x)                                    # node positions, fractions of the gap
+        w = half * ws * rel                                   # weights for an integral over u / gap
+        w[0] = w[0] + 10.0 ** (-float(decades))               # first sliver: rectangle at the first node
+        rel = rel.to(device=gaps.device, dtype=gaps.dtype)
+        w = w.to(device=gaps.device, dtype=gaps.dtype)
+        g = gaps.clamp_min(0.0)
+        h = dec.hidden_from_right(right_states, g.unsqueeze(-1) * rel)      # [B, M, Q, Hh]
+        lam = dec.ground_intensity(h)                                       # [B, M, Q]
+        return g * (lam * w).sum(dim=-1)
+
     def compute_loss(self, batch, device, old_states=None):
         """
         Compute negative log-likelihood loss for a batch.
@@ -510,6 +561,8 @@ class VolumeSetMTPP(PPModel):
         # TBPTT hand-off: the packed post-window state, value only (gradients
         # truncate at the window boundary).
         self._last_final_state = states[:, -1].detach()
+        # head inputs at the events' left limits (diagnostics only)
+        self._last_event_states = event_states.detach()
         # states shape: [batch_size, seq_len+1, state_size]
         # The +1 is because decoder returns initial state + states after each event
         input_state_feats = None
@@ -557,7 +610,14 @@ class VolumeSetMTPP(PPModel):
         total_intensity = intensity_dict['total_intensity']
         total_intensity_flat = total_intensity.squeeze(-1)
         event_exists = (input_marks.sum(dim=-1) > 0).float()
-        log_time_lik = (torch.log(total_intensity_flat + 1e-8) * event_exists).sum(dim=1)
+        # count_untyped: every row of the window is an arrival of the ground
+        # process (a record whose events all fall outside the vocabulary has
+        # no mark but still counts toward the rate), so log lambda is summed
+        # over all rows.  Default (off): log lambda only at typed rows.
+        if getattr(self, "count_untyped", False):
+            log_time_lik = torch.log(total_intensity_flat + 1e-8).sum(dim=1)
+        else:
+            log_time_lik = (torch.log(total_intensity_flat + 1e-8) * event_exists).sum(dim=1)
 
         # 2. Survival term integrates the ground/total intensity, not
         # sum_k lambda(t) * rho_k(t).  The latter would model simultaneous
@@ -571,7 +631,22 @@ class VolumeSetMTPP(PPModel):
         # (0, T] (Mei & Eisner style), an unbiased integral of the same
         # get_hidden_h dynamics used at evaluation time.
         time_intervals = input_times
-        if getattr(self, "mc_compensator", False):
+        quad = bool(getattr(self, "quad_compensator", False))
+        quad_target_term = None
+        if quad:
+            # Per-gap quadrature: gap i runs from the right state after event
+            # i-1 (states[:, i]; index 0 is the carried / initial state) to
+            # event i, and the target gap from the last right state.
+            n_nodes = int(getattr(self, "quad_nodes", 8) if self.training
+                          else getattr(self, "quad_nodes_eval", 32))
+            decades = float(getattr(self, "quad_decades", 3.0) if self.training
+                            else getattr(self, "quad_decades_eval", 5.0))
+            gaps = torch.cat([input_times.clamp_min(0.0),
+                              target_time.clamp_min(0.0).unsqueeze(1)], dim=1)      # [B, N+1]
+            comp = self.gap_compensators(states, gaps, n_nodes, decades)            # [B, N+1]
+            input_survival_term = comp[:, :-1].sum(dim=1)
+            quad_target_term = comp[:, -1]
+        elif getattr(self, "mc_compensator", False):
             span = (timestamps[:, -1] + target_time.clamp_min(0.0)).clamp_min(1e-6)   # [B]
             M = int(getattr(self, "mc_samples", 32))
             u = torch.rand(span.shape[0], M, device=device) * span.unsqueeze(1)       # [B,M] ~ U(0, span)
@@ -592,7 +667,10 @@ class VolumeSetMTPP(PPModel):
         # already integrates over the full (0, t_N + target_dt] span, so the
         # endpoint-rule target term must not be double-counted.)
         target_survival_term = target_time.clamp_min(0.0) * target_total_intensity
-        if getattr(self, "mc_compensator", False):
+        if quad:
+            target_survival_term = quad_target_term
+            survival_term = input_survival_term + target_survival_term
+        elif getattr(self, "mc_compensator", False):
             survival_term = input_survival_term   # MC integral already spans the target horizon
         else:
             survival_term = input_survival_term + target_survival_term
@@ -926,6 +1004,30 @@ def create_volume_set_mtpp(
             mark_hidden=config.get('ss2p2_mark_hidden', None),
             use_scan=config.get('s2p2_scan', False),
         )
+    elif decoder_type == 'ss2p2i':
+        # SS2P2 + interference channel: signed amplitude state Z, rate
+        # pre-activation reads ||Z||^2 (mode 'full') or its self terms only
+        # (mode 'self', the twin).  See ss2p2i_decoder.py.
+        if SS2P2InterferenceDecoder is None:
+            raise ImportError('SS2P2InterferenceDecoder is unavailable')
+        decoder = SS2P2InterferenceDecoder(
+            channel_embedding=channel_embedding,
+            time_embedding=time_embedding,
+            recurrent_hidden_size=config['recurrent_hidden_size'],
+            num_channels=num_channels,
+            num_layers=config.get('s2p2_layers', 2),
+            dropout=config.get('s2p2_dropout', 0.0),
+            input_dependent_dynamics=config.get('s2p2_input_dependent_dynamics', True),
+            target_rate=config.get('target_rate', 40.6),
+            wnorm_cap=config.get('ss2p2_wnorm_cap', 14.0),
+            mark_hidden=config.get('ss2p2_mark_hidden', None),
+            use_scan=config.get('s2p2_scan', False),
+            memories=config.get('intf_memories', (2.0, 20.0, 200.0)),
+            q0=config.get('intf_q0', 0.06),
+            signed_fraction=config.get('intf_signed_fraction', 0.2),
+            mode=config.get('intf_mode', 'full'),
+            type_signs=config.get('intf_type_signs', None),
+        )
     elif decoder_type == 'lgm':
         if LGMSetDecoder is None:
             raise ImportError('LGMSetDecoder is unavailable')
@@ -1093,8 +1195,17 @@ def create_volume_set_mtpp(
             per_type_dim=config.get('ptp_dim', 8),
         )
     else:
-        raise ValueError(f"Unknown decoder_type {decoder_type!r}; expected 'ss2p2', 's2p2', "
+        raise ValueError(f"Unknown decoder_type {decoder_type!r}; expected 'ss2p2', 'ss2p2i', 's2p2', "
                          "'s2p2-pub', 'hawkes', 'rmtpp', 'lstm', 'sahp', 'ct-lstm', or 'pct-lstm'")
+
+    # Query path = event path (upper layers driven by the fresh lower output
+    # between events too).  Saved in the checkpoint config so training
+    # quadrature, evaluation and simulation all rebuild the same function.
+    # The interference decoder always has it on (class attribute).
+    if config.get('s2p2_consistent_query', False):
+        if not hasattr(decoder, '_query_from_packed'):
+            raise ValueError("s2p2_consistent_query needs an S2P2-family decoder")
+        decoder.consistent_query_path = True
 
     # Create model
     model = VolumeSetMTPP(
@@ -1131,6 +1242,17 @@ def create_volume_set_mtpp(
     # Unbiased MC compensator (Mei & Eisner style) instead of the endpoint rule.
     model.mc_compensator = bool(config.get('mc_compensator', False))
     model.mc_samples = int(config.get('mc_samples', 32))
+    # Per-gap quadrature compensator (log-spaced Gauss-Legendre nodes): fewer
+    # nodes while training, more whenever the model is in eval mode.
+    model.quad_compensator = bool(config.get('quad_compensator', False))
+    model.quad_nodes = int(config.get('quad_nodes', 8))
+    model.quad_nodes_eval = int(config.get('quad_nodes_eval', 32))
+    model.quad_decades = float(config.get('quad_decades', 3.0))
+    model.quad_decades_eval = float(config.get('quad_decades_eval', 5.0))
+    if model.quad_compensator and model.mc_compensator:
+        raise ValueError("choose one of quad_compensator / mc_compensator")
+    # log lambda summed over every arrival, typed or not (Eq. 1 of the method).
+    model.count_untyped = bool(config.get('count_untyped_arrivals', False))
 
     return model.to(device)
 

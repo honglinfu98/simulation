@@ -14,12 +14,13 @@ h_j = deaths_j / (at-risk_j * bin width). Feeds fig_hazard_profile.
 """
 import argparse
 import json
+import os
 
 import numpy as np
 import torch
 
 from volume_set_mtpp.models.volume_set_mtpp import create_volume_set_mtpp
-from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders
+from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders, use_checkpoint_event_schema
 
 
 def main():
@@ -38,6 +39,10 @@ def main():
     args = ap.parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    for tag in args.tags:   # load the data in the checkpoints' event vocabulary
+        if os.path.exists(f"{args.root}/{tag}/train/best_model.pt"):
+            use_checkpoint_event_schema(f"{args.root}/{tag}/train/best_model.pt")
+            break
     _, _, test_loader, em = create_bfnx_dataloaders(
         data_dir=args.data_dir, batch_size=32, sequence_length=args.seq_length,
         stride=args.seq_length, max_files=args.max_files, num_workers=0,

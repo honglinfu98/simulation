@@ -21,7 +21,7 @@ import os
 import numpy as np
 import torch
 
-from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders
+from volume_set_mtpp.training.data_loader import create_bfnx_dataloaders, use_checkpoint_event_schema
 from volume_set_mtpp.models.volume_set_mtpp import create_volume_set_mtpp
 from volume_set_mtpp.evaluation.world_model_diagnostics import (
     _total_intensity_at_dts, _compensator_at)
@@ -44,6 +44,10 @@ def main():
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
+    for tag in args.tags:   # load the data in the checkpoints' event vocabulary
+        if os.path.exists(f"{args.root}/{tag}/train/best_model.pt"):
+            use_checkpoint_event_schema(f"{args.root}/{tag}/train/best_model.pt")
+            break
     _, _, test_loader, em = create_bfnx_dataloaders(
         args.data_dir, BS, SEQ, STRIDE, 7, num_workers=0,
         cache_dir=args.cache_dir)
