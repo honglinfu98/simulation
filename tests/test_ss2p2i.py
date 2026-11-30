@@ -395,11 +395,106 @@ def test_train_defaults_follow_the_decoder():
     assert parse("--decoder-type", "ss2p2i", "--mc-compensator")[0] == ("endpoint", True, 14.0)
 
 
+def test_streaming_lanes_match_one_lane():
+    """genuine_eval.streaming_metrics with lanes: the test zones cut into
+    segments that are scored side by side give the scores of the walk with
+    one lane per zone, for the interference decoder and for plain SS2P2 (whose
+    carried state has another form).  Segments started cold do not."""
+    import contextlib, io
+    from types import SimpleNamespace
+    import numpy as np
+    from volume_set_mtpp.evaluation.genuine_eval import streaming_metrics
+    dev = torch.device("cpu")
+    marks, dt = random_stream(1, 1500, seed=3)
+    marks, dt = marks[0].float(), dt[0].float()
+    zones = [(0, 830), (830, 1500)]                       # two test files of unequal length
+    sums = ("nll_sum", "time_nll_sum", "dt_err_sum", "logdt_err_sum")
+    for decoder_type in ("ss2p2i", "ss2p2"):
+        model = make_model(decoder_type=decoder_type, seed=41, cap=6.0, double=False,
+                           memories=(0.002, 2.0, 200.0))
+        model.eval()
+        if decoder_type == "ss2p2i":
+            with torch.no_grad():
+                model.decoder.amp_raw.mul_(3.0)
+
+        def run(zs, lanes=0, max_chunks=0):
+            ds = SimpleNamespace(zones=list(zs), time_deltas=dt, marks=marks)
+            with contextlib.redirect_stdout(io.StringIO()):
+                return streaming_metrics(model, ds, 1, dev, 6.0, 16, chunk_events=32,
+                                         dt_grid_min=1e-4, lanes=lanes, max_chunks=max_chunks)
+
+        one = run(zones)
+        assert one["lanes"] == 2 and one["n_ev"] > 1300
+        for lanes in (7, 16, 1000):                       # 1000: one chunk per lane
+            many = run(zones, lanes=lanes)
+            assert many["lanes"] > 2 and many["n_ev"] == one["n_ev"] and many["correct"] == one["correct"]
+            for k in sums:
+                assert abs(many[k] - one[k]) < 1e-5 * abs(one[k]), (decoder_type, lanes, k, many[k], one[k])
+            assert np.allclose(np.sort(many["u"]), np.sort(one["u"]), rtol=1e-4, atol=1e-6)
+        # the check has power: the same segments started from a cold state score differently
+        cold = run([(0, 416), (416, 830), (830, 1150), (1150, 1500)])
+        assert cold["n_ev"] == one["n_ev"]
+        assert abs(cold["time_nll_sum"] - one["time_nll_sum"]) > 1e-3 * abs(one["time_nll_sum"]), decoder_type
+        # a short stretch, as the check on a real checkpoint uses it
+        a, b = run(zones, max_chunks=9), run(zones, lanes=6, max_chunks=9)
+        assert a["n_ev"] == b["n_ev"] < one["n_ev"] and b["lanes"] > 2
+        assert abs(a["time_nll_sum"] - b["time_nll_sum"]) < 1e-5 * abs(a["time_nll_sum"])
+
+
+def test_rollout_groups_are_blocks_of_one_batch():
+    """groups = G in the exact sampler (several rollout seeds drawn in one
+    batch): G blocks of rows from the same starting states.  The statistics of
+    a block are those of its rows, the blocks pool to the batch statistics,
+    and the blocks are different rollouts."""
+    import contextlib, io
+    from volume_set_mtpp.evaluation import stylized_facts as sf
+    dev = torch.device("cpu")
+    model = make_model(mode="full", seed=31, cap=4.0, rate=30.0, double=False, memories=(0.5, 2.0, 8.0))
+    model.eval()
+    dec = model.decoder
+    with torch.no_grad():
+        dec.amp_raw.mul_(3.0)
+    per, G, B, T = 5, 3, 3.0, 8.0
+    init = torch.cat([dec.init_state.detach().reshape(1, -1).expand(per, -1), torch.zeros(per, dec.carry_extra_dim)], dim=1)
+    with torch.no_grad():
+        packed0 = dec.get_states_and_event_left_states(torch.zeros(per, 1, K), torch.zeros(per, 1), old_states=init)[0][:, -1]
+    with contextlib.redirect_stdout(io.StringIO()):
+        m, d, c = sf.simulate_stream_thinning_exact(model, None, dev, 0, per * G, seed=9, duration=T,
+                                                    init_packed=packed0.repeat(G, 1), burn_in=B, groups=G)
+    st, gs = dict(sf.LAST_THINNING_STATS), [dict(g) for g in sf.LAST_THINNING_GROUP_STATS]
+    assert len(gs) == G and st["n_seq"] == per * G
+    counts = [(c[i] <= T).sum() for i in range(per * G)]
+    for g in range(G):
+        n_g = int(sum(counts[g * per:(g + 1) * per]))         # arrivals inside the measured window
+        assert gs[g]["n_seq"] == per and n_g > 50
+        assert abs(gs[g]["rate"] - n_g / (per * T)) < 1e-9
+        # "arrivals" also counts the arrival that carries a sequence past the window
+        assert n_g <= gs[g]["arrivals"] <= n_g + per
+    assert sum(g["arrivals"] for g in gs) == st["arrivals"]
+    assert sum(g["gaps_over_200_proposals"] for g in gs) == st["gaps_over_200_proposals"]
+    for r in range(dec.R):                                # batch average lies between the block averages
+        vals = [g["sim_z2"][r] for g in gs]
+        assert min(vals) - 1e-12 <= st["sim_z2"][r] <= max(vals) + 1e-12
+    for i in range(per):                                  # same start, different draws
+        assert abs(c[i][0] - c[per + i][0]) > 1e-9 and abs(c[i][0] - c[2 * per + i][0]) > 1e-9
+    with contextlib.redirect_stdout(io.StringIO()):
+        sf.simulate_stream_thinning_exact(model, None, dev, 0, per, seed=9, duration=T, init_packed=packed0)
+    assert sf.LAST_THINNING_GROUP_STATS == []             # one group: no per-block entries
+    try:
+        sf.simulate_stream_thinning_exact(model, None, dev, 0, per * G, seed=9, duration=T,
+                                          init_packed=packed0.repeat(G, 1), groups=4)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("15 sequences in 4 groups must be refused")
+
+
 TESTS = [test_worked_example, test_scan_matches_loop_and_split, test_carry_equals_one_pass,
          test_query_path_equals_event_path, test_quadrature_accuracy,
          test_timing_terms_do_not_train_the_mark_head, test_ceiling_and_floor,
          test_channel_off_equals_plain_ss2p2, test_refactor_keeps_default_query_path,
          test_exact_thinning_matches_likelihood, test_burn_in_is_the_tail_of_a_longer_rollout,
+         test_streaming_lanes_match_one_lane, test_rollout_groups_are_blocks_of_one_batch,
          test_train_defaults_follow_the_decoder]
 
 if __name__ == "__main__":

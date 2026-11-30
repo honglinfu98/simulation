@@ -52,9 +52,155 @@ def _stream_old_states(decoder, right_last: torch.Tensor):
     return None
 
 
+def _states(decoder, im, ts, it, old=None):
+    """Right and event-left states of a chunk with gaps `it`.  A decoder that
+    reads gaps directly (mimic2) is given them; `it` must then already be
+    snapped to the feed's clock tick (_snap)."""
+    if getattr(decoder, "takes_gaps", False):
+        return decoder.get_states_and_event_left_states(im, ts, old_states=old, gaps=it)
+    return decoder.get_states_and_event_left_states(im, ts, old_states=old)
+
+
+def _snap(decoder, it):
+    return decoder.snap_gaps(it) if hasattr(decoder, "snap_gaps") else it
+
+
+def _closed_gap_metrics(decoder, right, it, dt_horizon: float, dt_grid: int, dt_grid_min: float,
+                        rows: int = 128):
+    """Per-gap compensator and E[dt] for a decoder with a closed-form
+    compensator (mimic2).  right [B, N, D]: the right state every gap starts
+    from; it [B, N]: the realised gaps.
+
+    The compensator of the realised gap is exact.  E[dt] = int_0^inf S(u) du
+    with S = exp(-Lambda): Lambda is exact at every grid point (no backbone
+    query: between arrivals the rate depends on the field only), the integral
+    is a trapezoid on a log grid that starts at min(dt_grid_min, 1e-7) s, and
+    the tail beyond the horizon is S / lambda at the horizon, as in the grid
+    evaluator.  Returns (u [B, N], e_dt [B, N] or None when dt_grid <= 0).
+    """
+    u = decoder.closed_gap_compensators(right, it)
+    if dt_grid <= 0:
+        return u, None
+    B, N = it.shape
+    w = torch.float32 if it.device.type == "mps" else torch.float64
+    grid = torch.logspace(math.log10(min(dt_grid_min, 1e-7)), math.log10(dt_horizon),
+                          max(int(dt_grid), 96), device=it.device, dtype=w)
+    widths = grid[1:] - grid[:-1]
+    e_dt = torch.zeros(B, N, device=it.device, dtype=w)
+    for a in range(0, N, rows):
+        r = right[:, a:a + rows]
+        g = grid.view(1, 1, -1).expand(B, r.shape[1], -1)
+        Lam = decoder.closed_gap_compensators(r.unsqueeze(2), g).to(w)           # [B, n, G]
+        surv = torch.exp(-Lam)
+        lam_end = decoder.field_rate(decoder.field_from_right(r, g[:, :, -1:]))[..., 0].to(w)
+        e = 0.5 * grid[0] * (1.0 + surv[..., 0]) + (0.5 * (surv[..., 1:] + surv[..., :-1]) * widths).sum(dim=-1)
+        e_dt[:, a:a + rows] = (e + surv[..., -1] / lam_end).clamp(min=1e-6, max=2.0 * dt_horizon)
+    return u, e_dt.to(it.dtype)
+
+
+def _chunk_batch(td, mk, zones, t: int, chunk_events: int, K: int, device):
+    """Chunk `t` of every lane: marks [B, N, K], gaps [B, N], valid [B, N]."""
+    Bz = len(zones)
+    im = torch.zeros(Bz, chunk_events, K, device=device)
+    it = torch.zeros(Bz, chunk_events, device=device)
+    valid = torch.zeros(Bz, chunk_events, dtype=torch.bool, device=device)
+    for z, (lo, hi) in enumerate(zones):
+        a = lo + t * chunk_events
+        b = min(a + chunk_events, hi)
+        if a >= b:
+            continue
+        n = b - a
+        im[z, :n] = mk[a:b].to(device)
+        it[z, :n] = td[a:b].to(device)
+        valid[z, :n] = True
+    return im, it, valid
+
+
+def _carry_after_chunk(decoder, states, valid):
+    """The state handed to the next chunk: the right state after the last
+    VALID position of every lane, in the decoder's old_states form."""
+    last_idx = valid.long().cumsum(dim=1).argmax(dim=1)                # [B]
+    packed_last = states.gather(
+        1, (last_idx + 1).view(-1, 1, 1).expand(-1, 1, states.shape[-1])).squeeze(1)
+    return _stream_old_states(decoder, packed_last.detach())
+
+
+def _split_zone(lo: int, hi: int, chunk_events: int, n_seg: int):
+    """Cut the zone [lo, hi) into up to `n_seg` contiguous segments that start
+    a whole number of chunks after `lo`, so every segment is walked in exactly
+    the chunks of the one-lane walk.  Returns [(seg_lo, seg_hi, first_chunk)]."""
+    n_chunks = (hi - lo + chunk_events - 1) // chunk_events
+    n_seg = max(1, min(int(n_seg), n_chunks))
+    cuts = sorted({(i * n_chunks) // n_seg for i in range(n_seg)}) + [n_chunks]
+    return [(lo + cuts[i] * chunk_events, min(lo + cuts[i + 1] * chunk_events, hi), cuts[i])
+            for i in range(len(cuts) - 1)]
+
+
+def _carried_into_chunks(decoder, td, mk, zones, want, chunk_events: int, K: int, device):
+    """State carried into chunk c of zone z, for every (z, c) in `want`.
+
+    One pass over the zones as lanes that computes the states only, with the
+    carry rule of the scoring loop, so a segment that starts at chunk c is
+    given exactly the state the one-lane walk has there.  Returns
+    {(z, c): state}, or None for a decoder whose carried state is not a
+    per-lane tensor (LSTM carry, no recurrent state)."""
+    out, carried = {}, None
+    last = max(c for _, c in want)
+    with torch.no_grad():
+        for t in range(last):
+            im, it, valid = _chunk_batch(td, mk, zones, t, chunk_events, K, device)
+            it = _snap(decoder, it)
+            states, _ = _states(decoder, im, torch.cumsum(it, dim=1), it, carried if t > 0 else None)
+            carried = _carry_after_chunk(decoder, states, valid)
+            if not torch.is_tensor(carried) or carried.shape[0] != len(zones):
+                return None
+            for z in range(len(zones)):
+                if (z, t + 1) in want:
+                    out[(z, t + 1)] = carried[z].clone()
+    return out
+
+
+def _first_chunk_states(decoder, im, ts, init, it=None):
+    """States of the first chunk when lanes start differently: init[i] is None
+    for a cold start (a genuine segment beginning) or the state carried into
+    lane i.  Cold and warm lanes are run as two groups and put back in lane
+    order."""
+    if it is not None and getattr(decoder, "takes_gaps", False):
+        out_s = out_l = None
+        for idx in ([i for i, s in enumerate(init) if s is None], [i for i, s in enumerate(init) if s is not None]):
+            if not idx:
+                continue
+            ii = torch.tensor(idx, device=im.device)
+            old = None if init[idx[0]] is None else torch.stack([init[i] for i in idx]).to(im.device)
+            s, l = _states(decoder, im[ii], ts[ii], it[ii], old)
+            if out_s is None:
+                out_s = s.new_zeros((im.shape[0],) + tuple(s.shape[1:]))
+                out_l = l.new_zeros((im.shape[0],) + tuple(l.shape[1:]))
+            out_s[ii] = s
+            out_l[ii] = l
+        return out_s, out_l
+    if all(s is None for s in init):
+        return decoder.get_states_and_event_left_states(im, ts, old_states=None)
+    out_s = out_l = None
+    cold = [i for i, s in enumerate(init) if s is None]
+    warm = [i for i, s in enumerate(init) if s is not None]
+    for idx in (cold, warm):
+        if not idx:
+            continue
+        ii = torch.tensor(idx, device=im.device)
+        old = None if idx is cold else torch.stack([init[i] for i in idx]).to(im.device)
+        s, l = decoder.get_states_and_event_left_states(im[ii], ts[ii], old_states=old)
+        if out_s is None:
+            out_s = s.new_zeros((im.shape[0],) + tuple(s.shape[1:]))
+            out_l = l.new_zeros((im.shape[0],) + tuple(l.shape[1:]))
+        out_s[ii] = s
+        out_l[ii] = l
+    return out_s, out_l
+
+
 def streaming_metrics(model, dataset, batch_size: int, device,
                       dt_horizon: float, dt_grid: int, chunk_events: int = 1024,
-                      dt_grid_min: float = 1e-4):
+                      dt_grid_min: float = 1e-4, lanes: int = 0, max_chunks: int = 0):
     """Score EVERY event of the test split, losslessly, with carried state.
 
     Iterates the split's RAW zones (one contiguous test segment per source
@@ -70,21 +216,50 @@ def streaming_metrics(model, dataset, batch_size: int, device,
     Per event: mark CE/acc at the anti-leakage left state, time NLL
     -log lambda(t_i^-) + Lambda(gap_i) with per-gap quadrature, compensator
     masses u_i for KS/mean_u, and E[dt] time-MAE (leak-free anchoring).
+
+    lanes > number of zones: every zone is cut into contiguous segments that
+    are scored side by side as lanes (about `lanes` in total).  A segment
+    starts at a chunk boundary of the one-lane walk, from the state that walk
+    carries into that chunk (one states-only pass first), so every event is
+    scored with the same history and the same arithmetic as with one lane per
+    zone; only the number of sequential steps changes.  lanes <= number of
+    zones (default) is the one-lane-per-zone walk.
+    max_chunks > 0 scores only the first `max_chunks` chunks of every zone (a
+    check of the evaluator on a short stretch; not a result).
     """
     zones = list(getattr(dataset, "zones", []))
     if not zones:
         raise RuntimeError("dataset has no split zones recorded; rebuild loaders")
-    Bz = len(zones)
-    lens = [hi - lo for lo, hi in zones]
-    n_steps = max((l + chunk_events - 1) // chunk_events for l in lens)
+    if max_chunks > 0:
+        zones = [(lo, min(hi, lo + int(max_chunks) * chunk_events)) for lo, hi in zones]
     td, mk = dataset.time_deltas, dataset.marks
     K = mk.shape[1]
     if hasattr(dataset, "count_genuine"):      # compact store: no dense day-sized slice
         n_expected = sum(dataset.count_genuine(lo, hi) for lo, hi in zones)
     else:
         n_expected = sum(int(mk[lo:hi].sum(dim=-1).gt(0).sum()) for lo, hi in zones)
-    print(f"STREAMING zones={Bz} events={sum(lens)} genuine={n_expected} "
+    n_zones, n_events = len(zones), sum(hi - lo for lo, hi in zones)
+    n_steps = max((hi - lo + chunk_events - 1) // chunk_events for lo, hi in zones)
+    print(f"STREAMING zones={n_zones} events={n_events} genuine={n_expected} "
           f"chunks/lane<= {n_steps} chunk={chunk_events}", flush=True)
+
+    init = None                                 # per-lane start state; None = every lane cold
+    if lanes > n_zones:
+        per_zone = max(1, int(round(lanes / n_zones)))
+        segs = [(z,) + s for z, (lo, hi) in enumerate(zones)
+                for s in _split_zone(lo, hi, chunk_events, per_zone)]      # (zone, lo, hi, first chunk)
+        want = {(z, c) for z, _, _, c in segs if c > 0}
+        got = _carried_into_chunks(model.decoder, td, mk, zones, want, chunk_events, K, device) if want else {}
+        if got is None:
+            print("STREAMING lanes: this decoder's carried state cannot be split by lane; "
+                  "scoring one lane per zone", flush=True)
+        else:
+            zones = [(lo, hi) for _, lo, hi, _ in segs]
+            init = [got[(z, c)] if c > 0 else None for z, _, _, c in segs]
+            n_steps = max((hi - lo + chunk_events - 1) // chunk_events for lo, hi in zones)
+            print(f"STREAMING lanes={len(zones)} (up to {per_zone} contiguous segments per zone, each "
+                  f"started from the state carried to its first chunk) chunks/lane<= {n_steps}", flush=True)
+    Bz = len(zones)
 
     n_ev = correct = 0
     nll_sum = time_nll_sum = dt_err_sum = logdt_err_sum = 0.0
@@ -92,21 +267,15 @@ def streaming_metrics(model, dataset, batch_size: int, device,
     carried = None
     with torch.no_grad():
         for t in range(n_steps):
-            im = torch.zeros(Bz, chunk_events, K, device=device)
-            it = torch.zeros(Bz, chunk_events, device=device)
-            valid = torch.zeros(Bz, chunk_events, dtype=torch.bool, device=device)
-            for z, (lo, hi) in enumerate(zones):
-                a = lo + t * chunk_events
-                b = min(a + chunk_events, hi)
-                if a >= b:
-                    continue
-                n = b - a
-                im[z, :n] = mk[a:b].to(device)
-                it[z, :n] = td[a:b].to(device)
-                valid[z, :n] = True
+            im, it, valid = _chunk_batch(td, mk, zones, t, chunk_events, K, device)
+            it = _snap(model.decoder, it)
             ts = torch.cumsum(it, dim=1)
-            old = carried if t > 0 else None            # cold ONLY at segment starts
-            states, left = model.decoder.get_states_and_event_left_states(im, ts, old_states=old)
+            if t > 0:
+                states, left = _states(model.decoder, im, ts, it, carried)
+            elif init is None:                          # cold ONLY at segment starts
+                states, left = _states(model.decoder, im, ts, it, None)
+            else:
+                states, left = _first_chunk_states(model.decoder, im, ts, init, it)
             d = model.get_total_intensity_and_items(left)
             lam_ev = d["total_intensity"].squeeze(-1).clamp_min(1e-8)     # [B,N]
             logits = d["item_logits"]                                     # [B,N,K]
@@ -127,7 +296,14 @@ def streaming_metrics(model, dataset, batch_size: int, device,
             # 0..j-1, so queries beyond t_j cannot resolve to later states
             # (matching the windowed evaluator's last-event semantics exactly).
             B, N = it.shape
-            if dt_grid > 0:
+            if hasattr(model.decoder, "closed_gap_compensators"):
+                # closed-form compensator: exact per-gap masses, no time grid behind them
+                u_i, e_dt = _closed_gap_metrics(model.decoder, states[:, :N], it, dt_horizon, dt_grid, dt_grid_min)
+                if e_dt is not None:
+                    dt_c = it.clamp_min(1e-8)
+                    dt_err_sum += (e_dt - dt_c).abs()[ev].sum().item()
+                    logdt_err_sum += (torch.log(e_dt.clamp_min(1e-6)) - torch.log(dt_c)).abs()[ev].sum().item()
+            elif dt_grid > 0:
                 e_dt = torch.zeros(B, N, device=device)
                 grid = torch.logspace(math.log10(dt_grid_min), math.log10(dt_horizon), dt_grid, device=device)
                 widths = (grid[1:] - grid[:-1]).view(1, -1)
@@ -174,15 +350,12 @@ def streaming_metrics(model, dataset, batch_size: int, device,
 
             # carry from the last VALID position per lane (padding pollutes only
             # post-segment states; exhausted lanes' carries are never scored)
-            last_idx = valid.long().cumsum(dim=1).argmax(dim=1)            # [B]
-            packed_last = states.gather(
-                1, (last_idx + 1).view(-1, 1, 1).expand(-1, 1, states.shape[-1])).squeeze(1)
-            carried = _stream_old_states(model.decoder, packed_last.detach())
+            carried = _carry_after_chunk(model.decoder, states, valid)
     if n_ev != n_expected:
         raise RuntimeError(f"streaming evaluator lost events: scored {n_ev} of {n_expected}")
     return dict(n_ev=n_ev, n_expected=n_expected, correct=correct, nll_sum=nll_sum,
                 time_nll_sum=time_nll_sum, dt_err_sum=dt_err_sum, logdt_err_sum=logdt_err_sum,
-                u=torch.cat(u_all).numpy() if u_all else np.array([]))
+                u=torch.cat(u_all).numpy() if u_all else np.array([]), lanes=Bz)
 
 
 def _ks_vs_exp1(u: np.ndarray) -> float:
@@ -229,6 +402,15 @@ def main():
                          "windows (stream order; requires stride == seq-length). Decoders "
                          "without an old_states path (LSTM/SAHP) are scored per fresh "
                          "window -- still every event, fixed context.")
+    ap.add_argument("--stream-lanes", type=int, default=0,
+                    help="streaming: about this many lanes in total. Every test zone (one per "
+                         "source file) is cut into contiguous segments scored side by side, each "
+                         "started from the state the one-lane walk carries to its first chunk, so "
+                         "the metrics are those of one lane per zone and only the number of "
+                         "sequential steps changes. 0 or 1 = one lane per zone (default)")
+    ap.add_argument("--stream-max-chunks", type=int, default=0,
+                    help="streaming: score only the first N chunks of every zone (a check of the "
+                         "evaluator on a short stretch, not a result); 0 = all")
     ap.add_argument("--split-mode", choices=["intraday", "day"], default=None,
                     help="default: the split the checkpoint was trained with")
     ap.add_argument("--split-days", default=None,
@@ -262,7 +444,8 @@ def main():
               flush=True)
         agg = streaming_metrics(model, test_loader.dataset, args.batch_size, device,
                                 args.dt_horizon, args.dt_grid_points,
-                                chunk_events=args.seq_length, dt_grid_min=args.dt_grid_min)
+                                chunk_events=args.seq_length, dt_grid_min=args.dt_grid_min,
+                                lanes=args.stream_lanes, max_chunks=args.stream_max_chunks)
         ne = max(agg["n_ev"], 1)
         u = agg["u"]
         res = {"label": args.label, "checkpoint": args.checkpoint, "evaluator": "streaming",
@@ -278,7 +461,10 @@ def main():
                "genuine_mark_accuracy": agg["correct"] / ne,
                "genuine_mark_perplexity": math.exp(agg["nll_sum"] / ne),
                "mark_head": cfg.get("mark_head", "bernoulli"),
-               "dt_grid": {"min": args.dt_grid_min, "horizon": args.dt_horizon, "points": args.dt_grid_points}}
+               "dt_grid": {"min": args.dt_grid_min, "horizon": args.dt_horizon, "points": args.dt_grid_points},
+               "stream_lanes": int(agg["lanes"])}
+        if args.stream_max_chunks > 0:
+            res["stream_max_chunks"] = int(args.stream_max_chunks)       # a short-stretch check, not a result
         print(json.dumps(res, indent=2), flush=True)
         if args.output:
             Path(args.output).write_text(json.dumps(res, indent=2))

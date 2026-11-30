@@ -33,6 +33,10 @@ try:
     from .ss2p2i_decoder import SS2P2InterferenceDecoder  # SS2P2 + interference channel in the rate
 except Exception:
     SS2P2InterferenceDecoder = None
+try:
+    from .mimic2_decoder import Mimic2Decoder, DEFAULT_MEMORIES as DEFAULT_MIMIC2_MEMORIES  # photon-counting rate law
+except Exception:
+    Mimic2Decoder, DEFAULT_MIMIC2_MEMORIES = None, None
 
 
 _GL_CACHE: Dict[int, Tuple[torch.Tensor, torch.Tensor]] = {}
@@ -537,13 +541,25 @@ class VolumeSetMTPP(PPModel):
         target_time = batch['target_time'].to(device)
         target_marks = batch['target_marks'].to(device)
 
+        # Decoders with state faster than the clock tick of the feed (mimic2)
+        # read the gaps themselves, snapped to that tick: the float32
+        # cumulative timestamps below do not resolve a microsecond.
+        exact_gaps = bool(getattr(self.decoder, 'takes_gaps', False))
+        if exact_gaps and hasattr(self.decoder, 'snap_gaps'):
+            input_times = self.decoder.snap_gaps(input_times)
+            target_time = self.decoder.snap_gaps(target_time)
+
         # Prepare timestamps (cumulative sum)
         timestamps = torch.cumsum(input_times, dim=1)
 
         # Get decoder states.  S2P2 can return right-limit states and event
         # left-limit states in one pass, avoiding the previous duplicate sequence
         # scan while preserving anti-leakage for event/set likelihoods.
-        if hasattr(self.decoder, 'get_states_and_event_left_states'):
+        if exact_gaps:
+            states, event_states = self.decoder.get_states_and_event_left_states(
+                marks=input_marks, timestamps=timestamps, old_states=old_states,
+                gaps=input_times.clamp_min(0.0))
+        elif hasattr(self.decoder, 'get_states_and_event_left_states'):
             states, event_states = self.decoder.get_states_and_event_left_states(
                 marks=input_marks,
                 timestamps=timestamps,
@@ -590,11 +606,16 @@ class VolumeSetMTPP(PPModel):
 
         # Get intensity at target time
         target_timestamps = timestamps[:, -1:] + target_time.unsqueeze(1)
-        h_t_target = self.decoder.get_hidden_h(
-            state_values=states,
-            state_times=timestamps,
-            timestamps=target_timestamps
-        )
+        if exact_gaps:
+            # elapsed time since the last right state, not a timestamp difference
+            h_t_target = self.decoder.hidden_from_right(
+                states[:, -1:], target_time.clamp_min(0.0).reshape(-1, 1, 1))[:, :, 0]
+        else:
+            h_t_target = self.decoder.get_hidden_h(
+                state_values=states,
+                state_times=timestamps,
+                timestamps=target_timestamps
+            )
 
         target_intensity_dict = self.get_total_intensity_and_items(
             h_t_target, state_features=target_state_feats, potential_feats=target_pot_feats
@@ -643,7 +664,11 @@ class VolumeSetMTPP(PPModel):
                             else getattr(self, "quad_decades_eval", 5.0))
             gaps = torch.cat([input_times.clamp_min(0.0),
                               target_time.clamp_min(0.0).unsqueeze(1)], dim=1)      # [B, N+1]
-            comp = self.gap_compensators(states, gaps, n_nodes, decades)            # [B, N+1]
+            if hasattr(self.decoder, "closed_gap_compensators"):
+                # decay tied to the rate: the compensator is a difference of logs
+                comp = self.decoder.closed_gap_compensators(states, gaps)           # [B, N+1]
+            else:
+                comp = self.gap_compensators(states, gaps, n_nodes, decades)        # [B, N+1]
             input_survival_term = comp[:, :-1].sum(dim=1)
             quad_target_term = comp[:, -1]
         elif getattr(self, "mc_compensator", False):
@@ -1028,6 +1053,32 @@ def create_volume_set_mtpp(
             mode=config.get('intf_mode', 'full'),
             type_signs=config.get('intf_type_signs', None),
         )
+    elif decoder_type == 'mimic2':
+        # Photon-counting rate law on the SS2P2 backbone: squared amplitudes
+        # read per type through analysers, background field kicked by the
+        # network at arrivals, decay tied to the rate.  See mimic2_decoder.py.
+        if Mimic2Decoder is None:
+            raise ImportError('Mimic2Decoder is unavailable')
+        decoder = Mimic2Decoder(
+            channel_embedding=channel_embedding,
+            time_embedding=time_embedding,
+            recurrent_hidden_size=config['recurrent_hidden_size'],
+            num_channels=num_channels,
+            num_layers=config.get('s2p2_layers', 2),
+            dropout=config.get('s2p2_dropout', 0.0),
+            input_dependent_dynamics=config.get('s2p2_input_dependent_dynamics', True),
+            target_rate=config.get('target_rate', 40.6),
+            use_scan=config.get('s2p2_scan', False),
+            memories=config.get('mimic2_memories', None) or DEFAULT_MIMIC2_MEMORIES,
+            bg_memories=config.get('mimic2_bg_memories', None),
+            branch_channel=config.get('mimic2_branch_channel', 0.1),
+            branch_background=config.get('mimic2_branch_background', 0.3),
+            fill=config.get('mimic2_fill', 0.1),
+            signed_fraction=config.get('intf_signed_fraction', 0.2),
+            type_signs=config.get('intf_type_signs', None),
+            time_quantum=config.get('mimic2_time_quantum', 1e-6),
+            bg_centre=bool(config.get('mimic2_bg_centre', False)),
+        )
     elif decoder_type == 'lgm':
         if LGMSetDecoder is None:
             raise ImportError('LGMSetDecoder is unavailable')
@@ -1245,6 +1296,8 @@ def create_volume_set_mtpp(
     # Per-gap quadrature compensator (log-spaced Gauss-Legendre nodes): fewer
     # nodes while training, more whenever the model is in eval mode.
     model.quad_compensator = bool(config.get('quad_compensator', False))
+    if hasattr(decoder, 'closed_gap_compensators'):
+        model.quad_compensator = True      # per-gap path; the decoder supplies the closed form
     model.quad_nodes = int(config.get('quad_nodes', 8))
     model.quad_nodes_eval = int(config.get('quad_nodes_eval', 32))
     model.quad_decades = float(config.get('quad_decades', 3.0))

@@ -61,6 +61,34 @@ SF_BATCH="${SF_BATCH:-256}"
 WARM="${WARM:-16}"
 BURN="${BURN:-900}"
 CAL_TOL="${CAL_TOL:-0.15}"
+# CAL_STEP: factor by which kappa is moved while bracketing the calibration
+#   target (4 = as in the first run; 1.25 keeps the probes near the target).
+# BESTK=1: when the calibration fails, the diagnostic rollout is run at the
+#   probed kappa whose rate came closest to the target (sf_bestk_r<seed>), in
+#   place of the kappa = 1 rollout.  The task still ends with STATUS=1.
+CAL_STEP="${CAL_STEP:-4.0}"
+BESTK="${BESTK:-0}"
+# STAGE: which part of a task this job runs.
+#   all (default)   everything in one job, as before; the log is master.log
+#   train           settings check, unit tests, training
+#   genuine         streaming prediction metrics on the test split
+#   sf              rate calibration and the rollouts of the trained arm
+#   selfread        the self-read rollout (intf-full only)
+#   The last three need only the checkpoint, so they can run at the same time
+#   on separate GPUs once the train stage has ended.  Each stage writes
+#   stage_<name>.log and ends it with "STAGE_DONE ... STATUS="; afterwards
+#   scripts/ss2p2i_finish.sh joins the stage logs into master.log with the
+#   one "DONE ... STATUS=" line that the reports read.
+# STREAM_LANES: the streaming evaluation cuts every test day into contiguous
+#   segments scored side by side, about this many lanes in total; each segment
+#   starts from the state carried to its first chunk, so the metrics are those
+#   of one lane per day.  0 or 1 = one lane per test day, as before.
+# ROLLOUT_BATCH=1: all rollout seeds are drawn in one batch after the
+#   calibration (same warm starts for every seed, one generator), in place of
+#   one run per seed.  Same distribution, different draws.  0 = as before.
+STAGE="${STAGE:-all}"
+STREAM_LANES="${STREAM_LANES:-0}"
+ROLLOUT_BATCH="${ROLLOUT_BATCH:-0}"
 ZMAX="${ZMAX:-6.0}"
 MEMORIES="${MEMORIES:-0.0002,0.002,0.02}"; MEMORIES="${MEMORIES//+/,}"  # seconds
 Q0="${Q0:-0.06}"
@@ -69,7 +97,25 @@ GRID_PTS="${GRID_PTS:-64}"
 DEVICE="${DEVICE:-cuda}"
 HIDDEN="${HIDDEN:-64}"
 
-ARMS=(intf-base intf-twin intf-full)
+# mimic2 (added 2026-11-29): the photon-counting rate law of mimic2_decoder.py
+# as a fourth arm, tasks 10-12 -> mimic2 s1-3.  Same backbone, data, split,
+# optimiser and stages as the other arms.  It takes train.py's defaults for
+# mimic2 (closed-form compensator, log lambda over every arrival); z_max, the
+# channel memories above and q0 do not apply to it.  M2_MEMORIES are the
+# memories of its channel modes and of its background modes, in seconds.
+M2_MEMORIES="${M2_MEMORIES:-1e-6,1e-5,1e-4,1e-3,1e-2,1e-1,1,10,100}"; M2_MEMORIES="${M2_MEMORIES//+/,}"
+# M2_BG_CENTRE=1 (added 2026-11-30): centred background kicks, M6c of
+# mimic2_decoder.py, so that the background modes follow the same rule as the
+# channel modes (jump minus its expected value under the model's own marks).
+# FIELD_TRACE=1: the sf stage also records the field at every arrival of the
+# calibrated rollouts and writes field_trace.txt (scripts/mimic2_field_trace.py).
+# STAGE=trace does that for a checkpoint whose rollouts exist already: same
+# rollout settings, the kappa of sf_r1 (or TRACE_K), outputs sf_trace_r<seed>/,
+# field_trace.npz, field_trace.txt; nothing else in the task folder is touched.
+M2_BG_CENTRE="${M2_BG_CENTRE:-0}"; export M2_BG_CENTRE     # read by the settings check below
+FIELD_TRACE="${FIELD_TRACE:-0}"
+TRACE_REAL_WINDOWS="${TRACE_REAL_WINDOWS:-2048}"
+ARMS=(intf-base intf-twin intf-full mimic2)
 T="${SGE_TASK_ID:-1}"
 case "$T" in ''|*[!0-9]*) T=1 ;; esac          # non-array submissions set SGE_TASK_ID=undefined
 AI=$(( (T - 1) / 3 ))
@@ -79,13 +125,21 @@ case "$ARM" in
   intf-base) EXTRA="--decoder-type ss2p2 --consistent-query --compensator quadrature --count-untyped" ;;
   intf-twin) EXTRA="--decoder-type ss2p2i --intf-mode self --intf-memories $MEMORIES --intf-q0 $Q0" ;;
   intf-full) EXTRA="--decoder-type ss2p2i --intf-mode full --intf-memories $MEMORIES --intf-q0 $Q0" ;;
+  mimic2)    EXTRA="--decoder-type mimic2 --mimic2-memories $M2_MEMORIES"
+             [ "$M2_BG_CENTRE" = "1" ] && EXTRA="$EXTRA --mimic2-bg-centre" ;;
   *) echo "bad task id $T"; exit 2 ;;
 esac
 EXTRA="$EXTRA --s2p2-layers 2 --ss2p2-wnorm-cap $ZMAX --target-rate -1 --tbptt --s2p2-scan --stateful-val"
 EXTRA="$EXTRA --split-mode day --split-days $SPLIT_DAYS --event-schema $SCHEMA"
 TAG="${ARM}-s${SEED}"
 SF_COMMON="--sampler thinning-exact --calibrate-sampler thinning-exact --warm-windows $WARM --burn-in $BURN --context-mode carried --match-durations"
-SF_CAL="--calibrate-rate -1 --calibrate-split val --calibrate-probe-duration $ROLLOUT_DURATION --calibrate-final-tol $CAL_TOL"
+# mimic2 only: how its rollouts and calibration probes are drawn.  thinning
+# (default, as the user asked on 2026-11-29) is Ogata thinning under a local
+# bound; inversion inverts the closed-form compensator.  Both are exact
+# samplers of the same process.
+CLOSED_SAMPLER="${CLOSED_SAMPLER:-thinning}"
+[ "$ARM" = mimic2 ] && SF_COMMON="$SF_COMMON --closed-sampler $CLOSED_SAMPLER"
+SF_CAL="--calibrate-rate -1 --calibrate-split val --calibrate-probe-duration $ROLLOUT_DURATION --calibrate-final-tol $CAL_TOL --calibrate-bracket-step $CAL_STEP"
 
 cd "$REPO" || { echo "REPO_NOT_VISIBLE $REPO on $(hostname)"; exit 1; }
 [ -d "$DATA" ] || { echo "SAN_NOT_VISIBLE $DATA on $(hostname)"; exit 1; }
@@ -96,20 +150,44 @@ fi
 export PYTHONPATH="$REPO" PYTHONUNBUFFERED=1 TQDM_DISABLE=1 OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 B="$ROOT/$TAG"
 CKPT="$B/train/best_model.pt"
-# RESUME=1: keep the checkpoint + prediction json, redo only the simulation stages.
-if [ "${RESUME:-0}" = "1" ] && [ -s "$CKPT" ]; then
-  rm -rf "$B"/sf_r* "$B"/sf_selfread_r*
-else
-  rm -rf "$B"
-fi
-mkdir -p "$B"; ML="$B/master.log"
+case "$STAGE" in
+  all) ML="$B/master.log" ;;
+  train|genuine|sf|selfread|trace) ML="$B/stage_$STAGE.log" ;;
+  *) echo "bad STAGE '$STAGE' (all | train | genuine | sf | selfread | trace)"; exit 2 ;;
+esac
+want(){ [ "$STAGE" = all ] || [ "$STAGE" = "$1" ]; }
+# What a job removes before it starts.  One job per task (STAGE=all): the whole
+# task folder, or with RESUME=1 (keep the checkpoint + prediction json, redo
+# only the simulation stages) the simulation outputs.  One job per stage: the
+# train stage starts the task afresh; every other stage removes its own
+# outputs and nothing else.
+case "$STAGE" in
+  all)      if [ "${RESUME:-0}" = "1" ] && [ -s "$CKPT" ]; then rm -rf "$B"/sf_r* "$B"/sf_selfread_r*; else rm -rf "$B"; fi ;;
+  train)    rm -rf "$B" ;;
+  genuine)  rm -f "$B/genuine_${TAG}.json" ;;
+  sf)       rm -rf "$B"/sf_r* "$B"/sf_bestk_r* "$B"/sf_uncal_r* ;;
+  selfread) rm -rf "$B"/sf_selfread_r* ;;
+  trace)    rm -rf "$B"/sf_trace_r* "$B"/sf_trace.log "$B"/field_trace.npz "$B"/field_trace.txt "$B"/field_trace.json ;;
+esac
+mkdir -p "$B"
+if [ "$STAGE" = trace ]; then rm -f "$ML"             # an extra measurement: master.log stays as it is
+elif [ "$STAGE" != all ]; then rm -f "$ML" "$B/master.log"; fi     # master.log is rebuilt from the stage logs afterwards
 log(){ echo "$@" | tee -a "$ML"; }
-fail(){ log "DONE $(date) STATUS=1 stage=$1 rc=$2 BASE=$B"; exit 1; }
-log "START $(date) COIN=$COIN TAG=$TAG host=$(hostname) job=${JOB_ID:-local}.${T} RESUME=${RESUME:-0}"
+fail(){
+  if [ "$STAGE" = all ]; then log "DONE $(date) STATUS=1 stage=$1 rc=$2 BASE=$B"
+  else log "STAGE_DONE $(date) STATUS=1 STAGE=$STAGE stage=$1 rc=$2"; fi
+  exit 1
+}
+log "START $(date) COIN=$COIN TAG=$TAG STAGE=$STAGE host=$(hostname) job=${JOB_ID:-local}.${T} RESUME=${RESUME:-0}"
 nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 | tee -a "$ML"
 log "CODE $(cat "$REPO/DEPLOYED_FROM" 2>/dev/null || echo 'working tree')"
 log "DATA $DATA ($(cat "$DATA/BUILD_INFO" 2>/dev/null | tr '\n' ' '))"
+if [ "$STAGE" != all ] && [ "$STAGE" != train ] && [ ! -s "$CKPT" ]; then
+  log "no checkpoint at $CKPT: the train stage did not produce one"
+  fail no_checkpoint 1
+fi
 
+if want train; then
 # Settings as train.py will resolve them, read from its own parser before any
 # training.  The run requires the per-gap quadrature and log lambda over every
 # arrival; for the ss2p2i arms both must come from the decoder's defaults.
@@ -121,6 +199,16 @@ filled = resolve_decoder_defaults(a)
 ok = a.compensator == "quadrature" and a.count_untyped is True
 if a.decoder_type == "ss2p2i":
     ok = ok and "compensator" in filled and "count_untyped" in filled
+if a.decoder_type == "mimic2":
+    import os
+    ok = (a.compensator == "closed" and a.count_untyped is True
+          and "compensator" in filled and "count_untyped" in filled
+          and bool(a.mimic2_bg_centre) == (os.environ.get("M2_BG_CENTRE", "0") == "1"))
+    print(f"decoder=mimic2 compensator={a.compensator} count_untyped={a.count_untyped} "
+          f"memories_s={a.mimic2_memories} bg_memories_s={a.mimic2_bg_memories or 'same'} "
+          f"time_quantum_s={a.mimic2_time_quantum} bg_centre={a.mimic2_bg_centre} event_schema={a.event_schema} "
+          f"split={a.split_mode}:{a.split_days} from_decoder_defaults={'+'.join(filled) or 'none'} ok={ok}")
+    sys.exit(0 if ok else 3)
 print(f"decoder={a.decoder_type} compensator={a.compensator} count_untyped={a.count_untyped} "
       f"z_max={a.ss2p2_wnorm_cap} quad_nodes={a.quad_nodes}/{a.quad_nodes_eval} intf_mode={a.intf_mode} "
       f"memories_s={a.intf_memories} event_schema={a.event_schema} split={a.split_mode}:{a.split_days} "
@@ -134,14 +222,20 @@ log "SETTINGS $(echo "$SETTINGS" | tail -1)"
 
 if [ "${RUN_TESTS:-0}" = "1" ]; then
   log "TESTS $(date)"
-  python3 -u tests/test_ss2p2i.py > "$B/tests.log" 2>&1; TEST_RC=$?
+  TESTFILE=tests/test_ss2p2i.py; [ "$ARM" = mimic2 ] && TESTFILE=tests/test_mimic2.py
+  python3 -u "$TESTFILE" > "$B/tests.log" 2>&1; TEST_RC=$?
   tail -2 "$B/tests.log" | tee -a "$ML"
   [ "$TEST_RC" -eq 0 ] || fail tests "$TEST_RC"
 fi
+fi    # want train (settings check and unit tests)
 
-if [ "${RESUME:-0}" = "1" ] && [ -s "$CKPT" ] && [ -s "$B/genuine_${TAG}.json" ]; then
+SKIP_PRED=0
+if [ "$STAGE" = all ] && [ "${RESUME:-0}" = "1" ] && [ -s "$CKPT" ] && [ -s "$B/genuine_${TAG}.json" ]; then
   log "RESUME: reusing checkpoint + genuine json; redoing SF only"
-else
+  SKIP_PRED=1
+fi
+
+if want train && [ "$SKIP_PRED" = "0" ]; then
 log "TRAIN $(date) seed=$SEED"
 python3 -u -m volume_set_mtpp.training.train --data-dir "$DATA" --max-files "$MAXFILES" --cache-dir "$CACHE" \
   --channel-emb-size "$HIDDEN" --time-emb-size "$HIDDEN" --recurrent-hidden "$HIDDEN" \
@@ -152,64 +246,148 @@ python3 -u -m volume_set_mtpp.training.train --data-dir "$DATA" --max-files "$MA
 TRAIN_RC=$?
 log "TRAIN_RC=$TRAIN_RC"
 { [ "$TRAIN_RC" -eq 0 ] && [ -s "$CKPT" ]; } || { tail -25 "$B/train.log" | tee -a "$ML"; fail train "$TRAIN_RC"; }
-grep -E "Loaded compact store|Target rate|ss2p2i settings|Interference channel|Rate ceiling|Compensator|Stateful validation:" "$B/train.log" | cut -c1-400 | tee -a "$ML"
-grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-600 | tee -a "$ML"
+grep -E "Loaded compact store|Target rate|ss2p2i settings|mimic2 settings|mimic2 field|Interference channel|Rate ceiling|Compensator|Stateful validation:" "$B/train.log" | cut -c1-400 | tee -a "$ML"
+if [ "$ARM" = mimic2 ]; then grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-2400 | tee -a "$ML"
+else grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-600 | tee -a "$ML"; fi
 python3 -c "
 import json, sys
 c = json.load(open(sys.argv[1]))
 keys = ('decoder_type', 'quad_compensator', 'count_untyped_arrivals', 'ss2p2_wnorm_cap', 'quad_nodes', 'quad_nodes_eval',
         'intf_mode', 'intf_memories', 'intf_q0', 'event_schema', 'split_mode', 'split_days', 'target_rate',
         'intf_signed_fraction', 'intf_alpha_init', 's2p2_consistent_query')
+if c.get('decoder_type') == 'mimic2':
+    keys = ('decoder_type', 'compensator', 'count_untyped_arrivals', 'mimic2_memories', 'mimic2_bg_memories',
+            'mimic2_time_quantum', 'mimic2_bg_centre', 'mimic2_branch_channel', 'mimic2_branch_background', 'mimic2_fill',
+            'mimic2_init_scales', 'event_schema', 'split_mode', 'split_days', 'target_rate',
+            'intf_signed_fraction', 's2p2_consistent_query')
 print('CONFIG', json.dumps({k: c.get(k) for k in keys}))" "$B/train/config.json" | tee -a "$ML"
+fi    # want train
 
-log "GENUINE-STREAMING $(date)"
+if want genuine && [ "$SKIP_PRED" = "0" ]; then
+log "GENUINE-STREAMING $(date) lanes=$STREAM_LANES"
 python3 -u -m volume_set_mtpp.evaluation.genuine_eval --checkpoint "$CKPT" --data-dir "$DATA" --max-files "$MAXFILES" --cache-dir "$CACHE" \
-  --seq-length "$SEQ" --stride "$STRIDE" --batch-size "$BATCH" --device "$DEVICE" --label "$TAG" \
-  --streaming --dt-horizon 60 --dt-grid-min "$GRID_MIN" --dt-grid-points "$GRID_PTS" --output "$B/genuine_${TAG}.json" 2>&1 | tail -32 | tee -a "$ML"
+  --seq-length "$SEQ" --stride "$STRIDE" --batch-size "$BATCH" --device "$DEVICE" --label "$TAG" --stream-lanes "$STREAM_LANES" \
+  --streaming --dt-horizon 60 --dt-grid-min "$GRID_MIN" --dt-grid-points "$GRID_PTS" --output "$B/genuine_${TAG}.json" 2>&1 | tail -34 | tee -a "$ML"
 GEN_RC=$?
 { [ "$GEN_RC" -eq 0 ] && [ -s "$B/genuine_${TAG}.json" ]; } || fail genuine "$GEN_RC"
-fi
+fi    # want genuine
 
-sf_run(){   # sf_run <outdir> <rollout seed> <extra flags...>
+sf_py(){    # sf_py <log file> <flags...>: one run of the rollout script; its exit code
+  local lg="$1"; shift
+  python3 -u -m volume_set_mtpp.evaluation.stylized_facts --data-dir "$DATA" --max-files "$MAXFILES" --cache-dir "$CACHE" \
+    --checkpoint "$CKPT" --label "$TAG" --device "$DEVICE" $SF_COMMON "$@" \
+    --seq-length "$SEQ" --stride "$STRIDE" --batch-size "$SF_BATCH" --rollout-duration "$ROLLOUT_DURATION" \
+    --rollout-sequences "$ROLLOUT_SEQS" --bucket-seconds 1.0 --max-real-windows 4096 > "$lg" 2>&1
+  local rc=$?
+  grep -E "CONTEXT_MODE|WARM_START|CALIBRAT|CAL_VERIFY|CAL_TRANSFER|THINNING_EXACT|INTF_MODE|FIXED_K|ROLLOUT_BATCH|ROLLOUT_SEED|FIELD_TRACE|SIM events" "$lg" | cut -c1-600 | tee -a "$ML"
+  return "$rc"
+}
+sf_run(){   # sf_run <outdir> <rollout seed> <extra flags...>: one rollout seed
   local out="$1" r="$2"; shift 2
   mkdir -p "$out"
-  python3 -u -m volume_set_mtpp.evaluation.stylized_facts --data-dir "$DATA" --max-files "$MAXFILES" --cache-dir "$CACHE" \
-    --checkpoint "$CKPT" --label "$TAG" --output-dir "$out" --device "$DEVICE" $SF_COMMON "$@" \
-    --seq-length "$SEQ" --stride "$STRIDE" --batch-size "$SF_BATCH" --rollout-duration "$ROLLOUT_DURATION" \
-    --rollout-sequences "$ROLLOUT_SEQS" --rollout-seed "$r" --bucket-seconds 1.0 --max-real-windows 4096 > "$out.log" 2>&1
-  local rc=$?
-  grep -E "CONTEXT_MODE|WARM_START|CALIBRAT|CAL_VERIFY|CAL_TRANSFER|THINNING_EXACT|INTF_MODE|FIXED_K|SIM events" "$out.log" | cut -c1-600 | tee -a "$ML"
-  { [ "$rc" -eq 0 ] && [ -s "$out/stylized_facts_${TAG}.json" ]; } || return 1
+  sf_py "$out.log" --output-dir "$out" --rollout-seed "$r" "$@" || return 1
+  [ -s "$out/stylized_facts_${TAG}.json" ] || return 1
   return 0
 }
+sf_run_batch(){   # sf_run_batch <log file> <seeds, comma separated> <extra flags...>: all seeds in one batch -> sf_r<seed>/
+  local lg="$1" csv="$2" r; shift 2
+  sf_py "$lg" --output-dir "$B/sf_r{seed}" --rollout-seeds "$csv" "$@" || return 1
+  for r in ${csv//,/ }; do [ -s "$B/sf_r$r/stylized_facts_${TAG}.json" ] || return 1; done
+  return 0
+}
+# trace_report: field_trace.npz of this task -> field_trace.txt / .json, with
+# the same quantities on the real test stream.  Never fails the task.
+trace_report(){
+  [ -s "$B/field_trace.npz" ] || { log "TRACE_REPORT no field_trace.npz"; return 0; }
+  python3 -u scripts/mimic2_field_trace.py --trace "$B/field_trace.npz" --checkpoint "$CKPT" --data-dir "$DATA" \
+    --cache-dir "$CACHE" --max-files "$MAXFILES" --seq-length "$SEQ" --real-windows "$TRACE_REAL_WINDOWS" \
+    --piece "$ROLLOUT_DURATION" --device "$DEVICE" --json "$B/field_trace.json" > "$B/field_trace.txt" 2>&1 \
+    || { tail -15 "$B/field_trace.txt" | tee -a "$ML"; log "TRACE_REPORT_FAILED (not fatal)"; return 0; }
+  log "TRACE_REPORT $B/field_trace.txt ($(grep -c . "$B/field_trace.txt") lines)"
+  grep -E "^CENTRING" "$B/field_trace.txt" | cut -c1-400 | tee -a "$ML"
+}
+TRACE_FLAGS=""
+[ "$FIELD_TRACE" = "1" ] && [ "$ARM" = mimic2 ] && TRACE_FLAGS="--field-trace $B/field_trace.npz"
 kappa_of(){ python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['rate_scale_k'])" "$1"; }
+# best_probe_k <sf log>: the kappa of the calibration probe whose rate is
+# closest to the target in log ratio ("CAL probe k=K -> rate R (target T)").
+best_probe_k(){
+  awk '/CAL probe k=/ {
+         k = $0; sub(/.*CAL probe k=/, "", k); sub(/ .*/, "", k)
+         r = $0; sub(/.*-> rate /, "", r);    sub(/ .*/, "", r)
+         t = $0; sub(/.*\(target /, "", t);   sub(/\).*/, "", t)
+         if (r + 0 > 0 && t + 0 > 0 && k + 0 > 0) {
+           d = log((r + 0) / (t + 0)); if (d < 0) d = -d
+           if (best == "" || d < bd) { best = k; bd = d; br = r }
+         }
+       }
+       END { if (best != "") print best, br }' "$1" 2>/dev/null
+}
 
+if want sf; then
 KAPPA=""
+SEEDS_CSV="$(echo $ROLLOUT_SEEDS | tr ' ' ',')"
 for R in $ROLLOUT_SEEDS; do
-  log "SF $(date) rollout_seed=$R"
+  if [ "$ROLLOUT_BATCH" = "1" ] && [ -n "$KAPPA" ]; then break; fi      # the batch covered every seed
+  if [ "$ROLLOUT_BATCH" = "1" ]; then log "SF $(date) rollout_seeds=$SEEDS_CSV (one batch after the calibration)"
+  else log "SF $(date) rollout_seed=$R"; fi
   if [ -z "$KAPPA" ]; then
-    if ! sf_run "$B/sf_r$R" "$R" $SF_CAL; then
+    if [ "$ROLLOUT_BATCH" = "1" ]; then sf_run_batch "$B/sf_r$R.log" "$SEEDS_CSV" $SF_CAL $TRACE_FLAGS; SF_RC=$?
+    else sf_run "$B/sf_r$R" "$R" $SF_CAL $TRACE_FLAGS; SF_RC=$?; fi
+    if [ "$SF_RC" -ne 0 ]; then
       tail -25 "$B/sf_r$R.log" | tee -a "$ML"
       # The calibration, or its full-scale check, failed: this checkpoint has no
       # calibrated rollout and the task ends with STATUS=1, as before.  One
       # rollout at kappa = 1 is still written, so that the channel diagnostics
       # of the model's own samples exist.  It is not a calibrated result.
-      log "SF-UNCALIBRATED $(date) rollout_seed=$R kappa=1 (diagnostic only)"
-      sf_run "$B/sf_uncal_r$R" "$R" --fixed-k 1.0 || log "UNCALIBRATED_FAILED (not fatal)"
+      KB=""; KB_RATE=""
+      if [ "$BESTK" = "1" ]; then read -r KB KB_RATE <<< "$(best_probe_k "$B/sf_r$R.log")"; fi
+      if [ -n "$KB" ]; then
+        log "SF-BESTK $(date) rollout_seed=$R kappa=$KB probe_rate=$KB_RATE (closest probe to the target; calibration failed; diagnostic only)"
+        sf_run "$B/sf_bestk_r$R" "$R" --fixed-k "$KB" $TRACE_FLAGS || log "BESTK_FAILED (not fatal)"
+      else
+        log "SF-UNCALIBRATED $(date) rollout_seed=$R kappa=1 (diagnostic only)"
+        sf_run "$B/sf_uncal_r$R" "$R" --fixed-k 1.0 $TRACE_FLAGS || log "UNCALIBRATED_FAILED (not fatal)"
+      fi
+      [ -n "$TRACE_FLAGS" ] && trace_report      # the field of the diagnostic rollout
       fail "sf_r$R" 1
     fi
     KAPPA="$(kappa_of "$B/sf_r$R/stylized_facts_${TAG}.json")" || fail "kappa_r$R" 1
-    log "KAPPA=$KAPPA (calibrated once on the val split; reused for the other rollout seeds)"
+    if [ "$ROLLOUT_BATCH" = "1" ]; then log "KAPPA=$KAPPA (calibrated once on the val split; rollout seeds $SEEDS_CSV drawn in one batch)"
+    else log "KAPPA=$KAPPA (calibrated once on the val split; reused for the other rollout seeds)"; fi
   else
     sf_run "$B/sf_r$R" "$R" --fixed-k "$KAPPA" || { tail -25 "$B/sf_r$R.log" | tee -a "$ML"; fail "sf_r$R" 1; }
   fi
 done
+[ -n "$TRACE_FLAGS" ] && trace_report
+fi    # want sf
 
+if [ "$STAGE" = trace ]; then
+  [ "$ARM" = mimic2 ] || fail trace_needs_mimic2 2
+  TK="${TRACE_K:-}"
+  if [ -z "$TK" ]; then
+    FIRST_R="${ROLLOUT_SEEDS%% *}"
+    TK="$(kappa_of "$B/sf_r$FIRST_R/stylized_facts_${TAG}.json" 2>/dev/null)" || TK=""
+  fi
+  [ -n "$TK" ] || fail trace_no_kappa 1
+  SEEDS_CSV="$(echo $ROLLOUT_SEEDS | tr ' ' ',')"
+  log "TRACE $(date) rollout_seeds=$SEEDS_CSV kappa=$TK (fixed; the calibrated value of this checkpoint)"
+  sf_py "$B/sf_trace.log" --output-dir "$B/sf_trace_r{seed}" --rollout-seeds "$SEEDS_CSV" --fixed-k "$TK" \
+    --field-trace "$B/field_trace.npz" || { tail -25 "$B/sf_trace.log" | tee -a "$ML"; fail trace 1; }
+  trace_report
+fi    # trace
+
+if want selfread; then
 if [ "$ARM" = "intf-full" ] && [ "${SELFREAD:-1}" = "1" ]; then
   # Same checkpoint, cross terms switched off (channel read as sum_r D_r),
   # recalibrated to the same val rate.  Extra measurement: never fails the task.
   log "SF-SELFREAD $(date) rollout_seed=1"
   sf_run "$B/sf_selfread_r1" 1 --intf-mode self $SF_CAL \
     || { tail -15 "$B/sf_selfread_r1.log" | tee -a "$ML"; log "SELFREAD_FAILED (not fatal)"; }
+elif [ "$STAGE" = selfread ]; then
+  log "SF-SELFREAD not run (arm $ARM, SELFREAD=${SELFREAD:-1})"
 fi
-log "DONE $(date) STATUS=0 COIN=$COIN BASE=$B"
+fi    # want selfread
+
+if [ "$STAGE" = all ]; then log "DONE $(date) STATUS=0 COIN=$COIN BASE=$B"
+else log "STAGE_DONE $(date) STATUS=0 STAGE=$STAGE"; fi

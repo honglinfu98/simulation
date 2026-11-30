@@ -323,6 +323,9 @@ def _round_floats(obj, nd=5):
 # Arguments whose default depends on the decoder; the parser leaves them at None.
 INTF_DEFAULTS = {'compensator': 'quadrature', 'count_untyped': True, 'ss2p2_wnorm_cap': 14.0}
 BASE_DEFAULTS = {'compensator': 'endpoint', 'count_untyped': False, 'ss2p2_wnorm_cap': 6.0}
+# mimic2: the compensator is the decoder's closed form; the cap argument is unused.
+MIMIC2_DEFAULTS = {'compensator': 'closed', 'count_untyped': True, 'ss2p2_wnorm_cap': 6.0}
+DECODER_DEFAULTS = {'ss2p2i': INTF_DEFAULTS, 'mimic2': MIMIC2_DEFAULTS}
 
 
 def resolve_decoder_defaults(args):
@@ -337,7 +340,8 @@ def resolve_decoder_defaults(args):
 
     Returns the names of the arguments that were filled.
     """
-    table = dict(INTF_DEFAULTS if args.decoder_type == 'ss2p2i' else BASE_DEFAULTS)
+    # mimic2: its closed-form compensator and every arrival
+    table = dict(DECODER_DEFAULTS.get(args.decoder_type, BASE_DEFAULTS))
     if getattr(args, 'mc_compensator', False):
         table['compensator'] = 'endpoint'
     filled = []
@@ -502,10 +506,29 @@ def build_parser():
                         help='--decoder-type ss2p2i: channel memories 1/omega_r in seconds (fixed)')
     parser.add_argument('--intf-q0', type=float, default=0.06,
                         help='--decoder-type ss2p2i: starting size E[q] of the channel (Eq. 12)')
-    parser.add_argument('--compensator', choices=['endpoint', 'quadrature'], default=None,
+    parser.add_argument('--compensator', choices=['endpoint', 'quadrature', 'closed'], default=None,
                         help='endpoint = lambda(t_i^-) * dt_i (original); quadrature = per-gap '
-                             'Gauss-Legendre on log-spaced nodes (SS2P2 family). '
-                             'Default: quadrature for ss2p2i, endpoint otherwise')
+                             'Gauss-Legendre on log-spaced nodes (SS2P2 family); closed = the '
+                             'closed form of mimic2 (the only choice for it). '
+                             'Default: quadrature for ss2p2i, closed for mimic2, endpoint otherwise')
+    parser.add_argument('--mimic2-memories', type=str, default='1e-6,1e-5,1e-4,1e-3,1e-2,1e-1,1,10,100',
+                        help='--decoder-type mimic2: memories 1/omega of the channel modes, seconds (fixed)')
+    parser.add_argument('--mimic2-bg-memories', type=str, default='',
+                        help='--decoder-type mimic2: memories of the background modes; empty = the '
+                             'channel memories')
+    parser.add_argument('--mimic2-branch-channel', type=float, default=0.1,
+                        help='--decoder-type mimic2: starting branching ratio of the channel jumps')
+    parser.add_argument('--mimic2-branch-background', type=float, default=0.3,
+                        help='--decoder-type mimic2: starting branching ratio of the background kicks')
+    parser.add_argument('--mimic2-fill', type=float, default=0.1,
+                        help='--decoder-type mimic2: starting share of the gain that the stored '
+                             'arrivals take (sets the initial gain)')
+    parser.add_argument('--mimic2-bg-centre', action='store_true',
+                        help='--decoder-type mimic2: centred background kicks (M6c), '
+                             '(c_e - cbar) * V g(t-) with mean zero given the past, in place of V g(t+)')
+    parser.add_argument('--mimic2-time-quantum', type=float, default=1e-6,
+                        help='--decoder-type mimic2: clock tick of the feed in seconds; observed gaps '
+                             'are rounded to it (0 = off)')
     parser.add_argument('--quad-nodes', type=int, default=8,
                         help='quadrature nodes per gap in training')
     parser.add_argument('--quad-nodes-eval', type=int, default=32,
@@ -523,7 +546,7 @@ def build_parser():
     parser.add_argument('--no-count-untyped', dest='count_untyped', action='store_false', default=None,
                         help='sum log lambda over typed arrivals only')
     parser.add_argument('--decoder-type',
-                        choices=['hawkes', 'rmtpp', 's2p2', 'ss2p2', 'ss2p2i', 'lgm', 'lstm', 'sahp', 'ct-lstm', 'pct-lstm', 'pct-s2p2', 'dec-s2p2', 'mex-s2p2', 'ptp-s2p2', 's2p2-pub'],
+                        choices=['hawkes', 'rmtpp', 's2p2', 'ss2p2', 'ss2p2i', 'mimic2', 'lgm', 'lstm', 'sahp', 'ct-lstm', 'pct-lstm', 'pct-s2p2', 'dec-s2p2', 'mex-s2p2', 'ptp-s2p2', 's2p2-pub'],
                         default='hawkes',
                         help='Decoder/backbone: SS2P2 (ours), or baselines: S2P2 diagonal SSM, '
                              'faithful published S2P2 (s2p2-pub: complex DPLR, per-type '
@@ -605,6 +628,14 @@ def main():
     if args.decoder_type == 'ss2p2i':
         print(f"ss2p2i settings: compensator={args.compensator}, count_untyped={args.count_untyped}, "
               f"z_max={args.ss2p2_wnorm_cap} (decoder defaults used for: {', '.join(filled) or 'none'})")
+    if args.decoder_type == 'mimic2':
+        if args.compensator != 'closed':
+            raise SystemExit('--decoder-type mimic2 has a closed-form compensator; --compensator must be closed')
+        print(f"mimic2 settings: compensator={args.compensator}, count_untyped={args.count_untyped}, "
+              f"memories={args.mimic2_memories} s, time quantum {args.mimic2_time_quantum} s "
+              f"(decoder defaults used for: {', '.join(filled) or 'none'})")
+    elif args.compensator == 'closed':
+        raise SystemExit('--compensator closed needs --decoder-type mimic2')
 
     # Set random seeds for reproducibility
     torch.manual_seed(args.seed)
@@ -680,15 +711,23 @@ def main():
         'mark_head': args.mark_head,
         'mc_compensator': args.mc_compensator,
         'mc_samples': args.mc_samples,
-        'quad_compensator': (args.compensator == 'quadrature'),
+        'quad_compensator': (args.compensator in ('quadrature', 'closed')),
+        'compensator': args.compensator,
         'quad_nodes': args.quad_nodes,
         'quad_nodes_eval': args.quad_nodes_eval,
-        's2p2_consistent_query': bool(args.consistent_query or args.decoder_type == 'ss2p2i'),
+        's2p2_consistent_query': bool(args.consistent_query or args.decoder_type in ('ss2p2i', 'mimic2')),
         'stateful_val': args.stateful_val,
         'count_untyped_arrivals': args.count_untyped,
         'intf_mode': args.intf_mode,
         'intf_memories': [float(x) for x in str(args.intf_memories).split(',')],
         'intf_q0': args.intf_q0,
+        'mimic2_memories': [float(x) for x in str(args.mimic2_memories).split(',')],
+        'mimic2_bg_memories': [float(x) for x in str(args.mimic2_bg_memories).split(',') if x.strip()] or None,
+        'mimic2_branch_channel': args.mimic2_branch_channel,
+        'mimic2_branch_background': args.mimic2_branch_background,
+        'mimic2_fill': args.mimic2_fill,
+        'mimic2_time_quantum': args.mimic2_time_quantum,
+        'mimic2_bg_centre': bool(args.mimic2_bg_centre),
         'potential_head': args.potential_head,
         'trust_region_cap': args.trust_region_cap,
         'trust_region_k': args.trust_region_k,
@@ -756,25 +795,37 @@ def main():
     # Interference channel: type signs from the vocabulary, and the fraction of
     # TRAIN arrivals whose scored type is signed (rho in Eq. 12) -- both fix
     # the amplitude scale alpha_r, and both are saved with the checkpoint.
-    if args.decoder_type == 'ss2p2i':
+    if args.decoder_type in ('ss2p2i', 'mimic2'):
         from volume_set_mtpp.models.ss2p2i_decoder import price_direction_signs, init_amplitude_scale
         names = [event_mapping.idx_to_event[i] for i in range(event_mapping.num_events)]
         signs = price_direction_signs(names)
         ds = getattr(train_loader, 'dataset', None)
         if ds is None or not hasattr(ds, 'zones'):
-            raise SystemExit('--decoder-type ss2p2i needs the train dataset to expose its zones')
+            raise SystemExit(f'--decoder-type {args.decoder_type} needs the train dataset to expose its zones')
         rho = scored_type_fraction(ds, signs != 0)
         if rho <= 0:
             raise SystemExit('no signed (MO / IS) scored type in the train split; cannot scale the channel')
         config['intf_type_signs'] = signs.tolist()
         config['intf_signed_fraction'] = rho
-        alpha = init_amplitude_scale(config['intf_memories'], args.intf_q0, rho, args.target_rate)
-        config['intf_alpha_init'] = alpha.tolist()
+        if args.decoder_type == 'ss2p2i':
+            alpha = init_amplitude_scale(config['intf_memories'], args.intf_q0, rho, args.target_rate)
+            config['intf_alpha_init'] = alpha.tolist()
+            print(f"Interference channel: mode={args.intf_mode} memories={config['intf_memories']} s "
+                  f"q0={args.intf_q0} signed scored fraction rho={rho:.4f} (TRAIN split) "
+                  f"alpha={[round(a, 5) for a in alpha.tolist()]}")
+        else:
+            from volume_set_mtpp.models.mimic2_decoder import mimic2_init_scales
+            bg = config['mimic2_bg_memories'] or config['mimic2_memories']
+            sc = mimic2_init_scales(config['mimic2_memories'], bg, args.target_rate, rho,
+                                    args.mimic2_branch_channel, args.mimic2_branch_background,
+                                    args.mimic2_fill, centred_background=bool(args.mimic2_bg_centre))
+            config['mimic2_init_scales'] = sc
+            print(f"mimic2 field: channel memories={config['mimic2_memories']} s background memories={bg} s "
+                  f"signed scored fraction rho={rho:.4f} (TRAIN split) init gain={sc['gain']:.5g} "
+                  f"alpha={sc['alpha']:.5g} beta={[float(f'{b:.3g}') for b in sc['beta']]} "
+                  f"dark rate={sc['gain'] * sc['dark']:.5g}/s")
         with open(config_path, 'w') as f:
             json.dump(config, f, indent=2)
-        print(f"Interference channel: mode={args.intf_mode} memories={config['intf_memories']} s "
-              f"q0={args.intf_q0} signed scored fraction rho={rho:.4f} (TRAIN split) "
-              f"alpha={[round(a, 5) for a in alpha.tolist()]}")
 
     # Create model
     print("\nCreating model...")
@@ -856,10 +907,15 @@ def main():
         test_stream = ZoneStreamLoader(test_loader.dataset)
         print(f"Stateful validation: {len(val_stream.lanes)} zones, {val_stream.n_windows} windows, "
               f"{len(val_stream)} steps (test: {test_stream.n_windows} windows)")
-    if getattr(model, 'quad_compensator', False):
+    if hasattr(model.decoder, 'closed_gap_compensators'):
+        lo_b, hi_b = model.decoder.rate_bounds()
+        print(f"Compensator: closed form (decay tied to the rate), no quadrature; "
+              f"dark rate at init {lo_b:.3f} ev/s, ceiling s (gamma_max + d) = {hi_b:.4g} ev/s")
+    elif getattr(model, 'quad_compensator', False):
         print(f"Compensator: per-gap quadrature, {model.quad_nodes} log-spaced Gauss-Legendre nodes "
               f"in training, {model.quad_nodes_eval} in evaluation")
-    if hasattr(model.decoder, 'rate_bounds') and not getattr(model.decoder, 'is_lgm', False):
+    if hasattr(model.decoder, 'rate_bounds') and not getattr(model.decoder, 'is_lgm', False) \
+            and not getattr(model.decoder, 'is_mimic2', False):
         print(f"Rate ceiling at init: {model.decoder.rate_bounds()[1]:.2f} ev/s "
               f"(z_max={getattr(model.decoder, 'wnorm_cap', float('nan'))}, "
               f"consistent query path={bool(getattr(model.decoder, 'consistent_query_path', False))})")

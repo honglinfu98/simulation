@@ -33,7 +33,7 @@ import argparse
 import json
 import math
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -163,6 +163,19 @@ def _packed_to_old(decoder, packed: torch.Tensor):
     return packed
 
 
+def _observed_states(decoder, marks: torch.Tensor, dts: torch.Tensor, old=None):
+    """Right states [B, N+1, D] of a window of OBSERVED arrivals with gaps
+    `dts`.  A decoder that reads gaps directly (mimic2: state faster than the
+    float32 cumulative timestamps resolve) gets them, snapped to the feed's
+    clock tick; every other decoder gets the cumulative timestamps as before."""
+    if getattr(decoder, "takes_gaps", False):
+        if hasattr(decoder, "snap_gaps"):
+            dts = decoder.snap_gaps(dts)
+        return decoder.get_states_and_event_left_states(
+            marks, torch.cumsum(dts, dim=1), old_states=old, gaps=dts)[0]
+    return decoder.get_states_and_event_left_states(marks, torch.cumsum(dts, dim=1), old_states=old)[0]
+
+
 def warm_carry_from_stream(decoder, dataset, n_seq: int, warm: int, device):
     """Packed right states for `n_seq` rollouts, each warmed on real history.
 
@@ -190,8 +203,7 @@ def warm_carry_from_stream(decoder, dataset, n_seq: int, warm: int, device):
             marks = item["input_marks"].float().unsqueeze(0).to(device)
             dts = item["input_times"].float().clamp_min(0.0).unsqueeze(0).to(device)
             old = None if carry is None else _packed_to_old(decoder, carry)
-            carry = decoder.get_states_and_event_left_states(
-                marks, torch.cumsum(dts, dim=1), old_states=old)[0][:, -1]
+            carry = _observed_states(decoder, marks, dts, old)[:, -1]
             if w >= warm:
                 outs.append(carry)
     return torch.cat(outs, dim=0), warm
@@ -406,11 +418,226 @@ def simulate_stream_thinning(model, batch, device, steps: int, n_seq: int, seed:
 
 EXACT_EVENT_CAP = 2_000_000      # per-rollout safety cap on arrivals per sequence
 LAST_THINNING_STATS: Dict[str, object] = {}
+LAST_THINNING_GROUP_STATS: List[Dict[str, object]] = []      # one entry per group when groups > 1
+# How a decoder with a closed-form compensator (mimic2) is sampled: "thinning"
+# (Ogata thinning under a local bound; the default since 2026-11-29, at the
+# user's request) or "inversion".  Set by --closed-sampler.
+CLOSED_SAMPLER = "thinning"
+# Set to a dict before a call of simulate_stream_closed to have it filled with
+# the field at every recorded arrival (--field-trace): seq, t, type, left
+# [n_arrivals, modes] (field at the left limit) and jump (right - left).
+FIELD_TRACE: Optional[Dict[str, object]] = None
+
+
+def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration: float,
+                           init_packed=None, burn_in: float = 0.0, groups: int = 1,
+                           method: Optional[str] = None, chunk: int = 8
+                           ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Exact sampling for a decoder whose compensator has a closed form
+    (mimic2, M10).  Two methods, both exact, with the same law:
+
+    inversion   per arrival draw E ~ Exp(1), solve kappa * Lambda(u) = E for
+                the gap u.  Every sequence advances by one arrival per
+                iteration.
+    thinning    Ogata's thinning under a LOCAL bound.  Between arrivals the
+                rate of this decoder never rises (the field only decays), so
+                the rate at the current elapsed time dominates the rest of the
+                gap.  Per iteration each sequence draws `chunk` consecutive
+                proposal times at that rate, the rate is evaluated at all of
+                them, and the first accepted proposal is the next arrival; a
+                sequence with no acceptance continues from its last proposal
+                with the (lower) rate there as its new bound.  The global
+                ceiling s (gamma_max + d) is not used: with a microsecond mode
+                it is about 1e9 per second and nearly every proposal under it
+                would be rejected.
+
+    Either way the type is drawn from the mark distribution at the left limit
+    and the decoder's update is applied; every sequence keeps its own clock.
+
+    Same contract as simulate_stream_thinning_exact (which hands over to this
+    function): fixed duration, optional burn-in whose arrivals are discarded,
+    `groups` equal blocks of rows, statistics in LAST_THINNING_STATS /
+    LAST_THINNING_GROUP_STATS, and the same three padded arrays returned.
+    """
+    dec = model.decoder
+    method = method or CLOSED_SAMPLER
+    if method not in ("inversion", "thinning"):
+        raise ValueError(f"closed-form sampler must be 'inversion' or 'thinning', got {method!r}")
+    if duration <= 0:
+        raise ValueError("exact sampling runs in fixed-duration mode (--rollout-duration > 0)")
+    torch.manual_seed(seed)
+    kappa = float(getattr(model, "_sim_rate_k", 1.0))
+    floor, ell_plus = dec.rate_bounds()
+    nf = int(dec.n)
+    with torch.no_grad():
+        if init_packed is not None:
+            n = min(n_seq, init_packed.shape[0])
+            carry = init_packed[:n].to(device).clone()
+        else:
+            n = min(n_seq, batch["input_marks"].shape[0])
+            marks0 = batch["input_marks"][:n].float().to(device)
+            dts0 = batch["input_times"][:n].float().clamp_min(0.0).to(device)
+            carry = _observed_states(dec, marks0, dts0)[:, -1]
+        groups = int(groups)
+        if groups < 1 or n % groups != 0:
+            raise ValueError(f"{n} sequences cannot be split into {groups} equal groups")
+        K = int(model.num_channels)
+        f64 = torch.float32 if device.type == "mps" else torch.float64
+        # a state given in carry form [L*H | field] -> packed form [L*H | held anchors | field]
+        # (the anchors are not read on the consistent query path)
+        LH = int(dec.num_layers) * int(dec.recurrent_hidden_size)
+        if carry.shape[-1] == LH + nf:
+            pad = carry.new_zeros(n, (int(dec.num_layers) - 1) * int(dec.recurrent_hidden_size))
+            carry = torch.cat([carry[:, :LH], pad, carry[:, -nf:]], dim=1)
+        gain = float(dec.gain()) * kappa
+        cum = torch.zeros(n, device=device, dtype=f64)      # time of the last arrival
+        tau0 = torch.zeros(n, device=device, dtype=f64)     # thinning: time since the last arrival
+        horizon = float(burn_in) + float(duration)
+        done = torch.zeros(n, dtype=torch.bool, device=device)
+        n_events = torch.zeros(n, dtype=torch.long, device=device)
+        ar = torch.arange(n, device=device)
+        ev_seq, ev_dt, ev_k = [], [], []
+        trace = FIELD_TRACE is not None
+        ev_left, ev_jump = [], []
+        iters = n_prop = n_acc = rounds = 0
+        max_rate = max_ratio = 0.0
+        stored = torch.zeros(n, device=device, dtype=f64)   # stored arrivals added by recorded arrivals
+        while not bool(done.all()):
+            iters += 1
+            psi0 = carry[:, -nf:].to(f64)
+            live = ~done
+            if method == "inversion":
+                e = torch.empty(n, device=device, dtype=f64).exponential_(1.0)
+                u = dec.invert_compensator(psi0, e, scale=kappa)            # [n]
+                left = dec._decay_field(psi0, u)
+                hit = live
+                tau_next = tau0
+            else:
+                # Thinning rounds touch the field only (no backbone), so they are
+                # repeated until every live sequence has its next arrival or has
+                # passed the horizon; the decoder is then stepped once for all.
+                u = torch.zeros(n, device=device, dtype=f64)
+                left = psi0.clone()
+                hit = torch.zeros(n, dtype=torch.bool, device=device)
+                tau = tau0.clone()
+                pend = live.clone()
+                while bool(pend.any()):
+                    rows = pend.nonzero(as_tuple=True)[0]
+                    p0, t0 = psi0[rows], tau[rows]
+                    lam_star = kappa * dec.field_rate(dec._decay_field(p0, t0))            # local bound
+                    e = torch.empty(rows.numel(), chunk, device=device, dtype=f64).exponential_(1.0)
+                    t_c = t0.unsqueeze(1) + (e / lam_star.unsqueeze(1)).cumsum(dim=1)       # [m, chunk]
+                    f_c = dec._decay_field(p0.unsqueeze(1), t_c)                            # [m, chunk, nf]
+                    ratio = kappa * dec.field_rate(f_c) / lam_star.unsqueeze(1)             # <= 1
+                    max_ratio = max(max_ratio, float(ratio.max()))
+                    acc = torch.rand(rows.numel(), chunk, device=device, dtype=f64) <= ratio
+                    h = acc.any(dim=1)
+                    first = acc.to(torch.uint8).argmax(dim=1)                               # first accepted proposal
+                    am = torch.arange(rows.numel(), device=device)
+                    u[rows[h]] = t_c[am, first][h]
+                    left[rows[h]] = f_c[am, first][h]
+                    hit[rows[h]] = True
+                    n_prop += int(torch.where(h, first + 1, torch.full_like(first, chunk)).sum())
+                    n_acc += int(h.sum())
+                    tau[rows] = torch.where(h, tau[rows], t_c[:, -1])                       # no hit: on to the last proposal
+                    over = ~h & (cum[rows] + tau[rows] >= horizon)                          # ran out of time, no arrival
+                    done[rows[over]] = True
+                    pend[rows[h | over]] = False
+                    rounds += 1
+                tau_next = tau0                             # stays zero: every sequence either arrived or ended
+            if bool(hit.any()):
+                rel = dec.field_type_rates(left)                            # [n, K], rate_e / s
+                idx = torch.multinomial((rel / rel.sum(dim=-1, keepdim=True)).float().clamp_min(1e-30), 1).squeeze(1)
+                new_set = torch.zeros(n, K, device=device)
+                new_set.scatter_(1, idx.unsqueeze(1), 1.0)
+                cum_new = cum + u
+                rec = hit & (cum_new > burn_in)             # arrivals of the measured window
+                packed_new, _ = _carry_step(dec, carry, new_set,
+                                            torch.where(hit, u, torch.ones_like(u)).to(carry.dtype))
+                l2 = (left * left).sum(dim=-1)
+                r2 = (packed_new[:, -nf:].to(f64) ** 2).sum(dim=-1)
+                stored += gain * (torch.log1p(r2) - torch.log1p(l2)) * rec.to(f64)
+                max_rate = max(max_rate, float((kappa * dec.field_rate(packed_new[:, -nf:].to(f64)))[hit].max()))
+                carry = torch.where(hit.unsqueeze(1), packed_new, carry)
+                cum = torch.where(hit, cum_new, cum)
+                n_events += rec.long()
+                sel = rec.nonzero(as_tuple=True)[0]
+                if sel.numel() > 0:
+                    # stored as time since the end of the burn-in
+                    ev_seq.append(sel.cpu()); ev_dt.append((cum_new[sel] - burn_in).double().cpu())
+                    ev_k.append(idx[sel].cpu())
+                    if trace:
+                        ev_left.append(left[sel].float().cpu())
+                        ev_jump.append((packed_new[sel, -nf:].to(f64) - left[sel]).float().cpu())
+            tau0 = tau_next
+            done = done | (cum + tau0 >= horizon) | (n_events >= EXACT_EVENT_CAP)
+            if method == "thinning" and iters % 50 == 0:   # about one expected acceptance per round
+                chunk = int(min(64, max(4, math.ceil(n_prop / max(n_acc, 1)))))
+    if max_ratio > 1.0 + 1e-9:
+        raise RuntimeError(f"rate exceeded its local bound (max lambda / bound = {max_ratio:.12f}); "
+                           "the rate of this decoder is not monotone inside a gap")
+    seq_all = torch.cat(ev_seq).numpy() if ev_seq else np.zeros(0, dtype=np.int64)
+    t_all = torch.cat(ev_dt).numpy() if ev_dt else np.zeros(0)  # arrival times in the measured window
+    k_all = torch.cat(ev_k).numpy() if ev_k else np.zeros(0, dtype=np.int64)
+    counts = np.bincount(seq_all, minlength=n)
+    S = int(max(counts.max(), 1))
+    marks = np.zeros((n, S, K), dtype=bool)
+    t_arr = np.full((n, S), np.nan)
+    order = np.argsort(seq_all, kind="stable")                 # keeps time order within a sequence
+    pos = np.concatenate([np.arange(c) for c in counts]) if len(seq_all) else np.zeros(0, dtype=np.int64)
+    marks[seq_all[order], pos, k_all[order]] = True
+    t_arr[seq_all[order], pos] = t_all[order]
+    dt_arr = np.diff(t_arr, axis=1, prepend=0.0)               # first gap counts from the window start
+    dt_arr[np.isnan(dt_arr)] = 4.0 * float(duration) + 1.0     # padding: beyond the horizon
+    stored = stored.cpu().numpy()
+    if trace:
+        FIELD_TRACE.clear()
+        FIELD_TRACE.update(
+            seq=seq_all.astype(np.int32), t=t_all, type=k_all.astype(np.int16),
+            left=torch.cat(ev_left).numpy() if ev_left else np.zeros((0, nf), dtype=np.float32),
+            jump=torch.cat(ev_jump).numpy() if ev_jump else np.zeros((0, nf), dtype=np.float32),
+            memories=(1.0 / dec.omega).double().cpu().numpy(), channel_modes=int(dec.R),
+            gain=float(dec.gain()), dark=float(dec.dark().sum()), kappa=kappa,
+            duration=float(duration), burn_in=float(burn_in), n_seq=int(n), groups=int(groups))
+
+    def rows_stats(lo: int, hi: int) -> Dict[str, object]:
+        """Statistics of the sequences lo .. hi - 1."""
+        t_g = t_all[(seq_all >= lo) & (seq_all < hi)]
+        in_win = t_g <= duration
+        n_first = int((in_win & (t_g <= 0.5 * duration)).sum())
+        n_second = int(in_win.sum()) - n_first
+        n_branch = float(stored[lo:hi].sum()) / max(len(t_g), 1)
+        return {"gaps_over_200_proposals": 0, "arrivals": int(len(t_g)), "n_seq": int(hi - lo),
+                "rate": float(in_win.sum()) / max((hi - lo) * float(duration), 1e-9),
+                "first_half_over_second_half": (n_first / n_second) if n_second > 0 else float("nan"),
+                # stored arrivals one arrival adds, and the stationary rate it implies with the dark rate
+                "sim_n_branch": n_branch,
+                "sim_stationary_rate": (kappa * floor / (1.0 - n_branch)) if n_branch < 1 else float("inf")}
+
+    stats = {"sampler": "inversion-exact" if method == "inversion" else "ogata-thinning-local-bound",
+             "lam_star": kappa * float(ell_plus), "ceiling": float(ell_plus),
+             "accept_rate": 1.0 if method == "inversion" else n_acc / max(n_prop, 1),
+             "iterations": iters, "final_chunk": 1 if method == "inversion" else chunk,
+             "max_rate_over_ceiling": max_rate / (kappa * float(ell_plus)), "max_rate": max_rate,
+             "dark_rate": kappa * float(floor), "burn_in": float(burn_in)}
+    if method == "thinning":
+        stats.update({"max_rate_over_local_bound": max_ratio, "proposals_per_arrival": n_prop / max(n_acc, 1),
+                      "thinning_rounds_per_step": rounds / max(iters, 1)})
+    stats.update(rows_stats(0, n))
+    LAST_THINNING_STATS.clear(); LAST_THINNING_STATS.update(stats)
+    print("THINNING_EXACT " + json.dumps(stats), flush=True)
+    LAST_THINNING_GROUP_STATS.clear()
+    if groups > 1:
+        per = n // groups
+        for g in range(groups):
+            LAST_THINNING_GROUP_STATS.append(rows_stats(g * per, (g + 1) * per))
+            print(f"THINNING_EXACT_GROUP {g} " + json.dumps(LAST_THINNING_GROUP_STATS[-1]), flush=True)
+    return marks, dt_arr, np.cumsum(dt_arr, axis=1)
 
 
 def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int, seed: int,
                                    duration: float = 0.0, init_packed=None, chunk: int = 32,
-                                   burn_in: float = 0.0,
+                                   burn_in: float = 0.0, groups: int = 1,
                                    **_unused) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Exact thinning against the constant ceiling kappa * lambda_bar
     (Algorithm 1 of the interference method), vectorised.
@@ -434,6 +661,11 @@ def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int,
         several memories); without a burn-in that relaxation is a trend in
         the measured rate, and a trend inflates count dispersion at long
         scales.  With it, the measured window is the model's own regime.
+      * groups > 1: the n sequences are `groups` equal blocks of rows (block
+        g is rows g*n/groups .. (g+1)*n/groups - 1), e.g. several rollout
+        seeds drawn in one batch.  Every sequence has its own clock and its
+        own draws, so the blocks are independent rollouts; the per-block
+        statistics go to LAST_THINNING_GROUP_STATS.
 
     Fixed-duration mode only; needs a decoder with rate_bounds() and a
     carried state.  Returns (marks [n, S, K] bool, dt [n, S], cum [n, S]);
@@ -447,6 +679,11 @@ def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int,
         raise ValueError("exact thinning runs in fixed-duration mode (--rollout-duration > 0)")
     if not _carry_supported(dec) or hasattr(dec, "init_carry"):
         raise ValueError("exact thinning needs a packed carried state (S2P2 family)")
+    if getattr(dec, "closed_compensator", False):
+        # A closed-form compensator is inverted directly: exact, and no
+        # proposals against a ceiling that the fastest mode makes useless.
+        return simulate_stream_closed(model, batch, device, n_seq, seed, duration=duration,
+                                      init_packed=init_packed, burn_in=burn_in, groups=groups)
     torch.manual_seed(seed)
     _, ell_plus = dec.rate_bounds()
     lam_star = float(ell_plus) * float(getattr(model, "_sim_rate_k", 1.0))
@@ -460,6 +697,9 @@ def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int,
             marks0 = batch["input_marks"][:n].float().to(device)
             dts0 = batch["input_times"][:n].float().clamp_min(0.0).to(device)
             carry, _ = _carry_init(dec, marks0, torch.cumsum(dts0, dim=1))
+        groups = int(groups)
+        if groups < 1 or n % groups != 0:
+            raise ValueError(f"{n} sequences cannot be split into {groups} equal groups")
         K = int(model.num_channels)
         f64 = torch.float32 if device.type == "mps" else torch.float64
         zbuf = torch.zeros(n, 1, device=device)
@@ -471,14 +711,15 @@ def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int,
         n_events = torch.zeros(n, dtype=torch.long, device=device)
         ar = torch.arange(n, device=device)
         ev_seq, ev_dt, ev_k = [], [], []
-        n_prop = n_acc = n_long = iters = 0
+        n_prop = n_acc = iters = 0
         max_ratio = 0.0
+        long_gaps = torch.zeros(n, dtype=torch.long, device=device)   # per sequence
         if is_intf:
             R = dec.R
             omega2 = 2.0 * dec.omega.to(device=device, dtype=f64)
-            int_z2 = torch.zeros(R, device=device, dtype=f64)
-            int_d = torch.zeros(R, device=device, dtype=f64)
-            t_int = torch.zeros((), device=device, dtype=f64)
+            int_z2 = torch.zeros(n, R, device=device, dtype=f64)      # per sequence, pooled at the end
+            int_d = torch.zeros(n, R, device=device, dtype=f64)
+            t_int = torch.zeros(n, device=device, dtype=f64)
         while not bool(done.all()):
             iters += 1
             e = torch.empty(n, chunk, device=device, dtype=f64).exponential_(lam_star)
@@ -507,15 +748,15 @@ def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int,
                     c_prev = carry[:, -2 * R:].to(f64)
                     w = (1.0 - torch.exp(-omega2 * dt_new.unsqueeze(1))) / omega2
                     hm = rec.unsqueeze(1).to(f64)
-                    int_z2 += (c_prev[:, :R] ** 2 * w * hm).sum(dim=0)
-                    int_d += (c_prev[:, R:] * w * hm).sum(dim=0)
-                    t_int += (dt_new * rec.to(f64)).sum()
+                    int_z2 += c_prev[:, :R] ** 2 * w * hm
+                    int_d += c_prev[:, R:] * w * hm
+                    t_int += dt_new * rec.to(f64)
                 packed_new, _ = _carry_step(
                     dec, carry, new_set, torch.where(hit, dt_new, torch.ones_like(dt_new)).float())
                 carry = torch.where(hit.unsqueeze(1), packed_new, carry)
                 cum = torch.where(hit, cum_new, cum)
                 n_events += rec.long()
-                n_long += int((rec & (props_gap > 200)).sum())
+                long_gaps += (rec & (props_gap > 200)).long()
                 sel = rec.nonzero(as_tuple=True)[0]
                 if sel.numel() > 0:
                     # stored as time since the end of the burn-in
@@ -542,22 +783,38 @@ def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int,
     t_arr[seq_all[order], pos] = t_all[order]
     dt_arr = np.diff(t_arr, axis=1, prepend=0.0)               # first gap counts from the window start
     dt_arr[np.isnan(dt_arr)] = 4.0 * float(duration) + 1.0     # padding: beyond the horizon
-    in_win = t_all <= duration
-    n_first = int((in_win & (t_all <= 0.5 * duration)).sum())
-    n_second = int(in_win.sum()) - n_first
+    long_gaps = long_gaps.cpu().numpy()
+
+    def rows_stats(lo: int, hi: int) -> Dict[str, object]:
+        """Statistics of the sequences lo .. hi - 1."""
+        t_g = t_all[(seq_all >= lo) & (seq_all < hi)]
+        in_win = t_g <= duration
+        n_first = int((in_win & (t_g <= 0.5 * duration)).sum())
+        n_second = int(in_win.sum()) - n_first
+        st = {"gaps_over_200_proposals": int(long_gaps[lo:hi].sum()),
+              "arrivals": int(len(t_g)), "n_seq": int(hi - lo),
+              "rate": float(in_win.sum()) / max((hi - lo) * float(duration), 1e-9),
+              # stationarity of the measured window: arrivals in its first half over its second half
+              "first_half_over_second_half": (n_first / n_second) if n_second > 0 else float("nan")}
+        if is_intf and float(t_int[lo:hi].sum()) > 0:
+            tt = t_int[lo:hi].sum()
+            z2 = (int_z2[lo:hi].sum(dim=0) / tt).tolist(); dd = (int_d[lo:hi].sum(dim=0) / tt).tolist()
+            st.update({"sim_z2": z2, "sim_d": dd,
+                       "sim_cross_over_self": [(a - b) / b if b > 0 else float("nan") for a, b in zip(z2, dd)]})
+        return st
+
     stats = {"sampler": "thinning-exact", "lam_star": lam_star, "ceiling": float(ell_plus),
              "accept_rate": n_acc / max(n_prop, 1), "iterations": iters, "final_chunk": chunk,
-             "max_rate_over_ceiling": max_ratio, "gaps_over_200_proposals": n_long,
-             "arrivals": int(len(seq_all)), "n_seq": int(n), "burn_in": float(burn_in),
-             "rate": float(in_win.sum()) / max(n * float(duration), 1e-9),
-             # stationarity of the measured window: arrivals in its first half over its second half
-             "first_half_over_second_half": (n_first / n_second) if n_second > 0 else float("nan")}
-    if is_intf and float(t_int) > 0:
-        z2 = (int_z2 / t_int).tolist(); dd = (int_d / t_int).tolist()
-        stats.update({"sim_z2": z2, "sim_d": dd,
-                      "sim_cross_over_self": [(a - b) / b if b > 0 else float("nan") for a, b in zip(z2, dd)]})
+             "max_rate_over_ceiling": max_ratio, "burn_in": float(burn_in)}
+    stats.update(rows_stats(0, n))
     LAST_THINNING_STATS.clear(); LAST_THINNING_STATS.update(stats)
     print("THINNING_EXACT " + json.dumps(stats), flush=True)
+    LAST_THINNING_GROUP_STATS.clear()
+    if groups > 1:
+        per = n // groups
+        for g in range(groups):
+            LAST_THINNING_GROUP_STATS.append(rows_stats(g * per, (g + 1) * per))
+            print(f"THINNING_EXACT_GROUP {g} " + json.dumps(LAST_THINNING_GROUP_STATS[-1]), flush=True)
     return marks, dt_arr, np.cumsum(dt_arr, axis=1)
 
 
@@ -580,7 +837,8 @@ def _measured_rate(marks, dt, cum, duration: float) -> float:
 
 def calibrate_rate(model, batch, device, target: float, sampler_kwargs: dict,
                    probe_duration: float = 120.0, probe_seq: int = 8,
-                   tol: float = 0.05, max_iter: int = 10, sim_fn=None) -> float:
+                   tol: float = 0.05, max_iter: int = 10, sim_fn=None,
+                   bracket_step: float = 4.0) -> float:
     """Bisect the sim-time multiplier k until the free-run rate matches
     `target`. The closed-loop rate is monotone in k (higher rate -> more events
     -> more excitation), but not linear, hence root-finding on short probe
@@ -601,7 +859,15 @@ def calibrate_rate(model, batch, device, target: float, sampler_kwargs: dict,
     seeds). The converged bisection path is unchanged, and acceptance is
     still gated on the same `tol` -- just against a pooled low-noise
     estimate instead of one noisy probe.
+
+    `bracket_step` is the factor by which k is moved while bracketing the
+    target (default 4). It changes only which probes are run, never what is
+    accepted. A model whose rate rises steeply in k is better bracketed with
+    a small step (1.25): a x4 step from an under-firing k = 1 puts a probe
+    near the thinning ceiling, which costs hours and adds no information.
     """
+    if not bracket_step > 1.0:
+        raise ValueError(f"bracket_step must exceed 1, got {bracket_step}")
     probes: list = []                     # (k, rate) pool for the fallback fit
     # sim_fn: the sampler used for the probes (same signature as
     # simulate_stream); default is the grid-inversion sampler.
@@ -624,21 +890,21 @@ def calibrate_rate(model, batch, device, target: float, sampler_kwargs: dict,
     if r1 > target:                       # over-firing: bracket downward
         r_lo = r1
         while r_lo > target:
-            lo = lo / 4.0
+            lo = lo / bracket_step
             if lo < 1e-4:
                 raise RuntimeError(f"calibration failed to bracket target {target:.3f} "
-                                   f"from above: rate {r_lo:.3f} at k={lo * 4:.2e}")
+                                   f"from above: rate {r_lo:.3f} at k={lo * bracket_step:.2e}")
             r_lo = probe(lo)
-        hi = lo * 4.0
+        hi = lo * bracket_step
     else:                                 # under-firing: bracket upward
         r_hi = r1
         while r_hi < target:
-            hi = hi * 4.0
+            hi = hi * bracket_step
             if hi > 256.0:
                 raise RuntimeError(f"calibration failed to bracket target {target:.3f} "
-                                   f"from below: rate {r_hi:.3f} at k={hi / 4:.2e}")
+                                   f"from below: rate {r_hi:.3f} at k={hi / bracket_step:.2e}")
             r_hi = probe(hi)
-        lo = hi / 4.0
+        lo = hi / bracket_step
     k, ok = math.sqrt(lo * hi), False
     for it in range(max_iter):
         k = math.sqrt(lo * hi)            # geometric bisection (k is a scale)
@@ -967,6 +1233,7 @@ def plot_facts(real: Dict, sim: Dict, r_real, r_sim, label: str, out: Path):
 # ---------------------------------------------------------------------------
 
 def main():
+    global CLOSED_SAMPLER, FIELD_TRACE
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", required=True)
     ap.add_argument("--checkpoint", required=True)
@@ -986,6 +1253,13 @@ def main():
                          "sequence at exactly this duration; 0 = old fixed-steps mode")
     ap.add_argument("--rollout-sequences", type=int, default=8)
     ap.add_argument("--rollout-seed", type=int, default=0)
+    ap.add_argument("--rollout-seeds", default="",
+                    help="thinning-exact with warm starts: several rollout seeds, e.g. '1,2,3', "
+                         "drawn in ONE batch. Every seed gets --rollout-sequences sequences from "
+                         "the same warm-start states, its own draws, and its own output folder: "
+                         "--output-dir must contain '{seed}'. The batch uses one generator, seeded "
+                         "with the first seed, so a seed's rollout is not the one --rollout-seed "
+                         "would draw alone; it has the same distribution")
     ap.add_argument("--bucket-seconds", type=float, default=1.0)
     ap.add_argument("--max-real-windows", type=int, default=4096)
     ap.add_argument("--dt-horizon", type=float, default=10.0)
@@ -995,6 +1269,15 @@ def main():
                          "thinning = Ogata thinning with SS2P2's exact closed-form upper bound "
                          "(at most 200 proposals per gap); thinning-exact = the same bound with "
                          "no cap on proposals, per-sequence clocks (carried state only)")
+    ap.add_argument("--field-trace", default="",
+                    help="mimic2: write the field at every arrival of the measured rollout "
+                         "(left limit and jump, per mode) to this .npz; read by scripts/mimic2_field_trace.py")
+    ap.add_argument("--closed-sampler", choices=["inversion", "thinning"], default="thinning",
+                    help="mimic2 (closed-form compensator) under --sampler thinning-exact: thinning "
+                         "(default) = Ogata thinning under a local bound (the rate at the current "
+                         "elapsed time, which the rate never exceeds later in the gap); inversion = "
+                         "invert the compensator, one draw per arrival.  Both are exact and have the "
+                         "same law")
     ap.add_argument("--calibrate-sampler", choices=["inversion", "thinning-exact"], default="inversion",
                     help="sampler for the calibration probes and the full-scale verification "
                          "(default inversion: the original protocol)")
@@ -1024,6 +1307,10 @@ def main():
     ap.add_argument("--calibrate-final-tol", type=float, default=0.0,
                     help=">0: REQUIRE the final full rollout's rate to be within this "
                          "relative error of the calibration target (else exit 3); 0 = report only")
+    ap.add_argument("--calibrate-bracket-step", type=float, default=4.0,
+                    help="factor by which k is moved while bracketing the calibration target "
+                         "(default 4; 1.25 for models whose rate is steep in k). Changes the "
+                         "probes that are run, not the acceptance rule")
     ap.add_argument("--fixed-k", type=float, default=None,
                     help="skip calibration entirely and use this sim-time rate "
                          "multiplier (e.g. the banked constant from a previous "
@@ -1047,8 +1334,23 @@ def main():
     ap.add_argument("--split-days", default=None,
                     help="'n_train,n_val,n_test' for --split-mode day; default: the checkpoint's")
     args = ap.parse_args()
+    CLOSED_SAMPLER = args.closed_sampler
 
-    out = Path(args.output_dir); out.mkdir(parents=True, exist_ok=True)
+    seeds = [int(s) for s in args.rollout_seeds.split(",") if s.strip()] or [args.rollout_seed]
+    batched = len(seeds) > 1
+    if batched:
+        if len(set(seeds)) != len(seeds):
+            raise SystemExit(f"--rollout-seeds repeats a seed: {seeds}")
+        if "{seed}" not in args.output_dir:
+            raise SystemExit("--rollout-seeds needs an --output-dir with '{seed}' in it (one folder per seed)")
+        if args.sampler != "thinning-exact" or args.warm_windows <= 0 or args.rollout_duration <= 0:
+            raise SystemExit("--rollout-seeds needs --sampler thinning-exact, --warm-windows > 0 "
+                             "and --rollout-duration > 0")
+        if args.realism:
+            raise SystemExit("--realism is not implemented for --rollout-seeds")
+    outs = [Path(args.output_dir.replace("{seed}", str(s))) for s in seeds]
+    for o in outs:
+        o.mkdir(parents=True, exist_ok=True)
     device = get_device(args.device)
     dl_kwargs = dict(num_workers=args.num_workers)
     if args.cache_dir:
@@ -1153,7 +1455,8 @@ def main():
         cal_kwargs = dict(horizon=args.dt_horizon, n_grid=args.dt_grid_points, carried=carried)
         rate_scale_k = calibrate_rate(
             model, cal_batch, device, cal_target,
-            probe_duration=args.calibrate_probe_duration, sampler_kwargs=cal_kwargs, sim_fn=cal_fn)
+            probe_duration=args.calibrate_probe_duration, sampler_kwargs=cal_kwargs, sim_fn=cal_fn,
+            bracket_step=args.calibrate_bracket_step)
         if args.calibrate_final_tol > 0:
             ver_dur = args.rollout_duration or args.calibrate_probe_duration
             try:
@@ -1170,11 +1473,30 @@ def main():
                 rate_scale_k = calibrate_rate(
                     model, cal_batch, device, cal_target,
                     probe_duration=ver_dur, probe_seq=args.rollout_sequences,
-                    sampler_kwargs=cal_kwargs, sim_fn=cal_fn)
+                    sampler_kwargs=cal_kwargs, sim_fn=cal_fn,
+                    bracket_step=args.calibrate_bracket_step)
                 verify_calibration(model, cal_batch, device, cal_target, cal_kwargs,
                                    duration=ver_dur, n_seq=args.rollout_sequences,
                                    tol=args.calibrate_final_tol, sim_fn=cal_fn)
-    if args.sampler == "thinning-exact":
+    group_stats = []
+    if args.field_trace:
+        if not getattr(model.decoder, "closed_compensator", False) or args.sampler != "thinning-exact":
+            raise SystemExit("--field-trace needs a mimic2 checkpoint and --sampler thinning-exact")
+        FIELD_TRACE = {}
+    if args.sampler == "thinning-exact" and batched:
+        # Several rollout seeds in one batch: block j of rows starts from the
+        # same warm-start states as every other block and is seed j's rollout.
+        per = int(warm_test.shape[0])
+        print("SAMPLER thinning-exact (constant ceiling, no proposal cap, per-sequence clocks)", flush=True)
+        print(f"ROLLOUT_BATCH seeds {seeds} in one batch: {len(seeds)} x {per} sequences from the same "
+              f"{per} warm starts, generator seed {seeds[0]}", flush=True)
+        sim_marks, sim_dt, sim_cum = simulate_stream_thinning_exact(
+            model, first_batch, device, args.rollout_steps, per * len(seeds),
+            seeds[0], duration=args.rollout_duration, init_packed=warm_test.repeat(len(seeds), 1),
+            burn_in=args.burn_in, groups=len(seeds))
+        final_thinning_stats = dict(LAST_THINNING_STATS)
+        group_stats = [dict(g) for g in LAST_THINNING_GROUP_STATS]
+    elif args.sampler == "thinning-exact":
         print("SAMPLER thinning-exact (constant ceiling, no proposal cap, per-sequence clocks)", flush=True)
         sim_marks, sim_dt, sim_cum = simulate_stream_thinning_exact(
             model, first_batch, device, args.rollout_steps, args.rollout_sequences,
@@ -1193,6 +1515,41 @@ def main():
                                                      args.dt_grid_points, args.rollout_seed,
                                                      vocab=sf_vocab, depth_profile=sf_depth, bps_per_level=sf_bps,
                                                      duration=args.rollout_duration, carried=carried)
+    if args.field_trace:
+        Path(args.field_trace).parent.mkdir(parents=True, exist_ok=True)
+        np.savez(args.field_trace, **FIELD_TRACE)
+        print(f"FIELD_TRACE {len(FIELD_TRACE['t'])} arrivals x {FIELD_TRACE['left'].shape[1]} modes -> {args.field_trace}",
+              flush=True)
+        FIELD_TRACE = None
+    # One scored result per rollout seed: the whole rollout, or its block of
+    # rows when several seeds were drawn in one batch.
+    per = sim_marks.shape[0] // len(seeds)
+    for j, (seed_j, out_j) in enumerate(zip(seeds, outs)):
+        rows = slice(j * per, (j + 1) * per)
+        thin = final_thinning_stats if args.sampler == "thinning-exact" else None
+        batch_info = None
+        if batched:
+            # this seed's own counts, rate and channel averages; the sampler-wide
+            # fields (ceiling, acceptance rate, iterations) describe the batch
+            thin = dict(final_thinning_stats)
+            thin.update(group_stats[j])
+            thin["batch_n_seq"] = final_thinning_stats["n_seq"]
+            thin["batch_arrivals"] = final_thinning_stats["arrivals"]
+            batch_info = {"seeds": seeds, "generator_seed": seeds[0], "sequences_per_seed": per,
+                          "rows": [j * per, (j + 1) * per]}
+            print(f"ROLLOUT_SEED {seed_j}: rows {j * per}..{(j + 1) * per - 1} of the batch -> {out_j}", flush=True)
+        _score_rollout(args, out_j, seed_j, sim_marks[rows], sim_dt[rows], sim_cum[rows], thin, batch_info,
+                       sign=sign, moving=moving, cal_target=cal_target, real_rate=real_rate,
+                       marks_r=marks_r, dt_r=dt_r, r_real=r_real, a_real=a_real, carried=carried,
+                       rate_scale_k=rate_scale_k, model=model, first_batch=first_batch,
+                       idx_to_event=idx_to_event)
+
+
+def _score_rollout(args, out, rollout_seed, sim_marks, sim_dt, sim_cum, thinning_stats, rollout_batch, *,
+                   sign, moving, cal_target, real_rate, marks_r, dt_r, r_real, a_real, carried,
+                   rate_scale_k, model, first_batch, idx_to_event):
+    """Stylized facts of one rollout (sequences = rows of sim_*) against the
+    real stream; writes stylized_facts_<label>.json and the figure to `out`."""
     r_chunks, a_chunks = [], []
     n_sim_events = 0
     sim_time = 0.0
@@ -1225,7 +1582,7 @@ def main():
         # the same count and duration as the simulated sequences, aggregated the
         # same way (bucketize per segment, concatenate), instead of one long
         # stream -- so finite-sample effects match between the two columns.
-        rng = np.random.default_rng(args.rollout_seed)
+        rng = np.random.default_rng(rollout_seed)
         t_real = np.cumsum(dt_r)
         total = float(t_real[-1])
         n_seg = sim_marks.shape[0]
@@ -1281,7 +1638,9 @@ def main():
         "warm_windows": args.warm_windows,
         "burn_in": args.burn_in,
         "intf_mode": getattr(model.decoder, "mode", None),
-        "thinning_stats": final_thinning_stats if args.sampler == "thinning-exact" else None,
+        "rollout_seed": rollout_seed,
+        "rollout_batch": rollout_batch,          # None: this seed was drawn alone
+        "thinning_stats": thinning_stats,
         "return_proxy": "signed order flow of MO_* and IS_*_L1 per bucket (side b/a = bid/ask)",
         "headline": headline,
         "facts_real": facts_real,
@@ -1304,7 +1663,7 @@ def main():
                                  np.asarray(sim_dt[i][keep], float)))
         real_segs = real_bootstrap_segments(
             marks_r, dt_r, args.rollout_duration, sim_marks.shape[0],
-            seed=args.rollout_seed + 10_000)
+            seed=rollout_seed + 10_000)
         print(f"REALISM suite: {len(sim_seqs)} sim segments vs {len(real_segs)} "
               f"real bootstrap segments x {args.rollout_duration:.0f}s", flush=True)
         vol_prof = first_batch["input_volumes"].reshape(-1, sim_marks.shape[-1]).cpu().numpy()
@@ -1315,7 +1674,7 @@ def main():
                                   real_marks_for_profile=mrk_prof)
         realism["label"] = args.label
         realism["rate_scale_k"] = rate_scale_k
-        realism["rollout_seed"] = args.rollout_seed
+        realism["rollout_seed"] = rollout_seed
         save_json(out / f"realism_{args.label}.json", realism)
         np.savez_compressed(
             out / f"realism_streams_{args.label}.npz",
