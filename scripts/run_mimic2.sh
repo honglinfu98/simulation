@@ -37,7 +37,6 @@
 set -euo pipefail
 REPO="${REPO:-/SAN/medic/TFOW/reviewer_data/code/mimic2}"
 COINS="${COINS:-btc eth sol}"
-TASKS="${TASKS:-10-12}"
 STAGES="${STAGES:-train genuine sf}"
 STREAM_LANES="${STREAM_LANES:-32}"
 ROLLOUT_BATCH="${ROLLOUT_BATCH:-1}"
@@ -49,9 +48,32 @@ CLOSED_SAMPLER="${CLOSED_SAMPLER:-thinning}"
 # mimic2 experiment root whose table is printed below this one's.
 # JOBNAME: prefix of the job names.
 M2_BG_CENTRE="${M2_BG_CENTRE:-0}"
+# Added 2026-12-03.  M2_REFERENCE=1: reference amplitude in the type rates (M3h).
+M2_REFERENCE="${M2_REFERENCE:-0}"
+# M2_BACKACTION (read only with M2_REFERENCE=1): 1 (default) = the state after a click of
+# homodyne counting (M6h) before the jump; 0 = the jump only (--mimic2-no-backaction).
+M2_BACKACTION="${M2_BACKACTION:-1}"
+# MODEL (added 2026-12-03): mimic2 (default; tasks 10-12 of ss2p2i_book.sh) or mimic3
+# (tasks 13-15), the user's name for the mimic2 decoder with centred jumps (M6c), the
+# reference amplitude (M3h) and the click of homodyne counting (M6h); the three options
+# above are then 1 whatever was passed.  Task folders are <MODEL>-s<seed>.
+# COMPARE: for a root of mimic2 / mimic3 task folders per coin, its rows are printed in
+# the tables of this run (scripts/mimic2_report.py), and its standard tables below them.
+# EXTRA_VARS: more job variables for ss2p2i_book.sh, "A=1,B=2" (a short test run:
+# EPOCHS, ROLLOUT_DURATION, BURN).
+MODEL="${MODEL:-mimic2}"
+case "$MODEL" in
+  mimic2) TASKS="${TASKS:-10-12}"; TMIN=10; TMAX=12 ;;
+  mimic3) TASKS="${TASKS:-13-15}"; TMIN=13; TMAX=15; M2_BG_CENTRE=1; M2_REFERENCE=1; M2_BACKACTION=1 ;;
+  *) echo "bad MODEL '$MODEL' (mimic2 | mimic3)"; exit 1 ;;
+esac
+T0="${TASKS%-*}"; T1="${TASKS#*-}"
+{ [ "$T0" -ge "$TMIN" ] && [ "$T1" -le "$TMAX" ] && [ "$T0" -le "$T1" ]; } 2>/dev/null \
+  || { echo "TASKS=$TASKS are not tasks of $MODEL ($TMIN-$TMAX)"; exit 1; }
+EXTRA_VARS="${EXTRA_VARS:-}"
 FIELD_TRACE="${FIELD_TRACE:-0}"
 COMPARE="${COMPARE:-}"
-JOBNAME="${JOBNAME:-mimic2}"
+JOBNAME="${JOBNAME:-$MODEL}"
 FIRST_DAY="${FIRST_DAY:-2026-10-08}"
 NDAYS="${NDAYS:-7}"
 SPLIT_DAYS="${SPLIT_DAYS:-5+1+1}"
@@ -71,7 +93,7 @@ HAS_TRAIN=0; case " $STAGES " in *" train "*) HAS_TRAIN=1 ;; esac
 for COIN in $COINS; do
   [ -d "/SAN/medic/TFOW/data/events_book/cbse_${COIN}usdt_45d_book" ] || { echo "missing event set for $COIN"; exit 1; }
   if [ "$HAS_TRAIN" = "1" ] && [ "${OVERWRITE:-0}" != "1" ] && [ "${DRYRUN:-0}" != "1" ]; then
-    if ls -d "$EXP/$COIN"/mimic2-s[0-9]* > /dev/null 2>&1; then
+    if ls -d "$EXP/$COIN"/"$MODEL"-s[0-9]* > /dev/null 2>&1; then
       echo "$EXP/$COIN already holds task folders; the train stage would delete them."
       echo "Use another EXP, or STAGES without train, or OVERWRITE=1."
       exit 1
@@ -109,7 +131,8 @@ for COIN in $COINS; do
   fi
   echo "$COIN data: $DATA ($(ls "$DATA" 2>/dev/null | grep -c jsonl) files)"
 
-  VARS="REPO=$REPO,COIN=$COIN,ROOT=$ROOT,DATA=$DATA,CACHE=$SRC/.day_cache,MAXFILES=$NDAYS,SPLIT_DAYS=$SPLIT_DAYS,M2_MEMORIES=$M2_MEMORIES,CAL_STEP=$CAL_STEP,BESTK=1,STREAM_LANES=$STREAM_LANES,ROLLOUT_BATCH=$ROLLOUT_BATCH,RUN_TESTS=1,CLOSED_SAMPLER=$CLOSED_SAMPLER,M2_BG_CENTRE=$M2_BG_CENTRE,FIELD_TRACE=$FIELD_TRACE"
+  VARS="REPO=$REPO,COIN=$COIN,ROOT=$ROOT,DATA=$DATA,CACHE=$SRC/.day_cache,MAXFILES=$NDAYS,SPLIT_DAYS=$SPLIT_DAYS,M2_MEMORIES=$M2_MEMORIES,CAL_STEP=$CAL_STEP,BESTK=1,STREAM_LANES=$STREAM_LANES,ROLLOUT_BATCH=$ROLLOUT_BATCH,RUN_TESTS=1,CLOSED_SAMPLER=$CLOSED_SAMPLER,M2_BG_CENTRE=$M2_BG_CENTRE,M2_REFERENCE=$M2_REFERENCE,M2_BACKACTION=$M2_BACKACTION,FIELD_TRACE=$FIELD_TRACE${EXTRA_VARS:+,$EXTRA_VARS}"
+  CMP=""; [ -n "$COMPARE" ] && [ -d "$COMPARE/$COIN" ] && CMP="$COMPARE/$COIN"
   TID=""; IDS=""; LINE=""
   if [ "$HAS_TRAIN" = "1" ]; then
     TID=$(submit -N "${JOBNAME}_${COIN}_train" -t "$TASKS" -v "$VARS,STAGE=train" "$REPO/scripts/ss2p2i_book.sh")
@@ -137,25 +160,32 @@ cd "$REPO"
 source /share/apps/source_files/python/python-3.11.9.source 2>/dev/null || true
 source "\$HOME/volume-set-mtpp/venv/bin/activate" 2>/dev/null || true
 export PYTHONPATH="$REPO"
-export EXPECT_MODELS="mimic2"
-STAGES="train genuine sf" bash scripts/ss2p2i_finish.sh "$ROOT"/mimic2-s[0-9]*      # stage logs -> master.log with the DONE line
-{ echo "mimic2   $COIN   background kicks: \$( [ "$M2_BG_CENTRE" = 1 ] && echo "CENTRED (M6c)" || echo "as built (M6)" )"
-  echo "mimic2   $COIN   memories $MEM_TXT (channel and background), sampler $CLOSED_SAMPLER, book-rule events, $NDAYS days from $FIRST_DAY (split ${SPLIT_DAYS//+/ / })"
+export EXPECT_MODELS="$MODEL"
+STAGES="train genuine sf" bash scripts/ss2p2i_finish.sh "$ROOT"/$MODEL-s[0-9]*      # stage logs -> master.log with the DONE line
+{ echo "$MODEL   $COIN   background kicks: \$( [ "$M2_BG_CENTRE" = 1 ] && echo "CENTRED (M6c)" || echo "as built (M6)" )"
+  echo "$MODEL   $COIN   type rates: \$( [ "$M2_REFERENCE" = 1 ] && echo "M3h, reference amplitude (dark counts beta_e^2)" || echo "M3, dark counts d_e" )"
+  echo "$MODEL   $COIN   state after an arrival: \$( [ "$M2_REFERENCE" = 1 ] && [ "$M2_BACKACTION" = 1 ] && echo "M6h, click (L_e + beta_e) Psi, then the jump" || echo "the jump only" )"
+  echo "$MODEL   $COIN   memories $MEM_TXT (channel and background), sampler $CLOSED_SAMPLER, book-rule events, $NDAYS days from $FIRST_DAY (split ${SPLIT_DAYS//+/ / })"
   echo "written \$(date)"
-  echo "task status:"; grep -h "^DONE" "$ROOT"/mimic2-s*/master.log 2>/dev/null | sed 's/^/  /'
+  echo "task status:"; grep -h "^DONE" "$ROOT"/$MODEL-s*/master.log 2>/dev/null | sed 's/^/  /'
   echo
-  python3 scripts/mimic2_report.py "$ROOT" $BASELINE 2>&1
+  python3 scripts/mimic2_report.py "$ROOT" $BASELINE $CMP 2>&1
   echo
-  echo "---------------- standard tables (mimic2 only)"
+  echo "---------------- standard tables ($MODEL only)"
   python3 scripts/final_report.py "$ROOT" --seeds 1,2,3 --rollout-seeds 1,2,3 2>&1
-  if [ -n "$COMPARE" ] && [ -d "$COMPARE/$COIN" ]; then
-    echo; echo "---------------- for comparison: mimic2 in $COMPARE/$COIN"
-    python3 scripts/mimic2_report.py "$COMPARE/$COIN" 2>&1
-    for f in "$COMPARE/$COIN"/mimic2-s*/field_trace.txt; do
-      [ -s "\$f" ] && { echo; echo "---------------- field trace, comparison run: \$f"; cat "\$f"; }
+  if [ -n "$CMP" ]; then
+    # the comparison run: its rows are in the tables above; here its standard
+    # tables and the summary lines of its field traces
+    for m in \$(ls -d "$CMP"/mimic[0-9]-s[0-9]* 2>/dev/null | sed 's/.*\///; s/-s[0-9]*\$//' | sort -u); do
+      echo; echo "---------------- for comparison: standard tables of \$m in $CMP"
+      EXPECT_MODELS="\$m" python3 scripts/final_report.py "$CMP" --seeds 1,2,3 --rollout-seeds 1,2,3 2>&1
+    done
+    echo; echo "---------------- for comparison: field traces in $CMP (summary lines; the files hold the rest)"
+    for f in "$CMP"/mimic[0-9]-s*/field_trace.txt; do
+      [ -s "\$f" ] && { echo "\$f"; grep -E "^(CENTRING|CLICK)" "\$f" | cut -c1-400 | sed 's/^/  /'; }
     done
   fi
-  for f in "$ROOT"/mimic2-s*/field_trace.txt; do
+  for f in "$ROOT"/$MODEL-s*/field_trace.txt; do
     [ -s "\$f" ] && { echo; echo "---------------- field trace: \$f"; cat "\$f"; }
   done
 } > "$ROOT/REPORT.txt" 2>&1
@@ -165,7 +195,7 @@ EOS
   RID=$(submit -N "${JOBNAME}_report_$COIN" -hold_jid "$IDS${HOLD_EXTRA:+,$HOLD_EXTRA}" "$RSH")    # HOLD_EXTRA: other job ids the report waits for
   REPORTS="${REPORTS:+$REPORTS,}$RID"
   echo "$COIN: $LINE (tasks $TASKS) -> report $RID   results $ROOT"
-  [ "${DRYRUN:-0}" = "1" ] || echo "$(date -u '+%Y-%m-%d %H:%M UTC') coin=$COIN $LINE report=$RID tasks=$TASKS memories=$M2_MEMORIES sampler=$CLOSED_SAMPLER data=$DATA stream_lanes=$STREAM_LANES rollout_batch=$ROLLOUT_BATCH bg_centre=$M2_BG_CENTRE field_trace=$FIELD_TRACE repo=$REPO baseline=${BASELINE:-none}" >> "$EXP/SUBMITTED.txt"
+  [ "${DRYRUN:-0}" = "1" ] || echo "$(date -u '+%Y-%m-%d %H:%M UTC') model=$MODEL coin=$COIN $LINE report=$RID tasks=$TASKS extra_vars=${EXTRA_VARS:-none} compare=${CMP:-none} memories=$M2_MEMORIES sampler=$CLOSED_SAMPLER data=$DATA stream_lanes=$STREAM_LANES rollout_batch=$ROLLOUT_BATCH bg_centre=$M2_BG_CENTRE reference=$M2_REFERENCE backaction=$M2_BACKACTION field_trace=$FIELD_TRACE repo=$REPO baseline=${BASELINE:-none}" >> "$EXP/SUBMITTED.txt"
 done
 
 ASH="$LOGS/_report_all.$STAMP.sh"
@@ -178,15 +208,18 @@ cat > "$ASH" <<EOS
 #\$ -l tmem=2G
 #\$ -l h_vmem=2G
 #\$ -l h=!hoots*
-{ echo "mimic2: memories $MEM_TXT (channel and background), rollouts by $CLOSED_SAMPLER, book-rule events, $NDAYS days from $FIRST_DAY"
+{ echo "$MODEL: memories $MEM_TXT (channel and background), rollouts by $CLOSED_SAMPLER, book-rule events, $NDAYS days from $FIRST_DAY"
+  [ -n "$COMPARE" ] && echo "compared with: $COMPARE (its rows are in the tables of every coin)"
   echo "background kicks: \$( [ "$M2_BG_CENTRE" = 1 ] && echo "CENTRED (M6c): channel and background modes both jump by the jump minus its expected value" || echo "as built (M6, not centred)" )"
+  echo "type rates: \$( [ "$M2_REFERENCE" = 1 ] && echo "M3h: reference amplitude beta_e inside the square, sum_e beta_e l_e = 0, dark counts beta_e^2" || echo "M3: squared amplitude plus dark counts d_e" )"
+  echo "state after an arrival: \$( [ "$M2_REFERENCE" = 1 ] && [ "$M2_BACKACTION" = 1 ] && echo "M6h: the click Psi <- (L_e + beta_e) Psi, i.e. psi / (1 + l_e.psi / beta_e), then the jump" || echo "the jump only" )"
   echo "written \$(date)"
   for c in $COINS; do
     echo; echo "################################################################ \$c"
     cat "$EXP/\$c/REPORT.txt" 2>/dev/null || echo "no REPORT.txt for \$c"
   done
-  echo; n_ok=\$(grep -h "^DONE" "$EXP"/*/mimic2-s*/master.log 2>/dev/null | grep -c "STATUS=0")
-  n_all=\$(ls -d "$EXP"/*/mimic2-s[0-9]* 2>/dev/null | wc -l)
+  echo; n_ok=\$(grep -h "^DONE" "$EXP"/*/$MODEL-s*/master.log 2>/dev/null | grep -c "STATUS=0")
+  n_all=\$(ls -d "$EXP"/*/$MODEL-s[0-9]* 2>/dev/null | wc -l)
   echo "TASKS_OK \$n_ok of \$n_all"
 } > "$EXP/ALL_REPORTS.txt" 2>&1
 tail -1 "$EXP/ALL_REPORTS.txt"
@@ -196,6 +229,6 @@ ALL=$(submit -N "${JOBNAME}_report_all" -hold_jid "$REPORTS" "$ASH")
 echo "all-coins report job: $ALL (held on $REPORTS)"
 echo
 echo "watch:    qstat -u \$USER"
-echo "progress: tail -n 2 $EXP/*/mimic2-s*/stage_*.log     (master.log is written by the report jobs)"
+echo "progress: tail -n 2 $EXP/*/$MODEL-s*/stage_*.log     (master.log is written by the report jobs)"
 echo "results:  cat $EXP/ALL_REPORTS.txt     (per coin: $EXP/<coin>/REPORT.txt)"
 echo "table:    python3 $REPO/scripts/mimic2_report.py $EXP/<coin> [physics_mimic sweep folder]     (any time; reads what exists)"

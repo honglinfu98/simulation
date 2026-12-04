@@ -33,6 +33,57 @@ jump it has mean zero given the past, so E|B + kick|^2 = |B|^2 + E|kick|^2:
 energy, and with it the triggered arrivals, add linearly in the count.  The
 backbone still sets the size of the kick.  Untyped arrivals do not kick.
 
+Reference amplitude (reference=True, added 2026-12-03; off by default).  M3
+reads the field through a square, which cannot tell an excess from a deficit
+in a centred mode that holds many arrivals, so the direction of the flow is
+lost beyond about 0.1 s.  With a reference amplitude beta_e superposed on the
+field before each detector (homodyne detection, jump operator L_e + beta_e)
+the type rates become
+
+    M3h  type rates        rate_e = s [ ((l_e . psi)^2 + 2 beta_e l_e . psi) / (1 + |psi|^2) + beta_e^2 ]
+         condition         sum_e beta_e l_e = 0
+    M4   as before with    d_e = beta_e^2,  d = |beta|^2
+
+The condition makes the products beta_e l_e . psi cancel in the total, so M2,
+M4, M7, M9 and the thinning bound hold as written; the products only move
+arrivals between types, and they are linear in the field.  beta is the part
+of a free vector (`ref_raw` times the fixed unit `ref_unit`) orthogonal to
+the columns of Q, so the condition holds by construction.  The dark counts are then the counts of the reference
+alone and `log_dark` does not exist.  rate_e is computed as
+s [ ((l_e . psi + beta_e)^2 + beta_e^2 |psi|^2) / (1 + |psi|^2) ], a sum of
+squares, plus the numerical floor s * DARK_FLOOR.  The frame Q is factorised
+in wide precision in this mode, so that the condition holds to rounding of
+the wide type whatever the precision of the parameters.
+
+State after a click (backaction=True, added 2026-12-03; off by default in this
+class, switched on by train.py whenever --mimic2-reference is given).  M3h is
+the click rate of homodyne counting with a finite reference (Wiseman and
+Milburn 1993): Psi = (1, psi), detector e has the operator L_e + beta_e with
+L_e = |0><l_e|, and its rate is |(L_e + beta_e) Psi|^2 / <Psi, Psi>.  The
+same equations give the state after a click of detector e,
+Psi <- (L_e + beta_e) Psi = (l_e . psi + beta_e, beta_e psi).  Scaled back to
+a first component of 1 this is
+
+    M6h  at arrival i     psi <- psi / (1 + r),   r = l_{e_i} . psi(t_i-) / beta_{e_i}
+                          then the jump of M6 / M6c, computed from psi(t_i-) as before
+
+so the click acts first and the jump is the feedback that follows it.  The
+factor f = 1 / (1 + r) = beta_e / (beta_e + l_e . psi) is the same for all
+modes: a click where the field adds to the reference (r > 0) shrinks the
+field, a click where it works against the reference (-1 < r < 0) enlarges
+it, a click beyond the cancellation (r < -1) reverses the sign of every mode,
+and a click with a weak reference (|r| large) nearly empties the field, as a
+click without a reference does.  Untyped arrivals leave the field in place
+(their detector is not known).  M2, M3h, M4, M5, M7, M9 and the thinning
+bound do not change: they concern the time between arrivals.  f is computed
+in the sequential pass with the mark probabilities and, like them, carries no
+gradient.  At r = -1 the first component of the state is zero and psi has no
+finite value; |1 + r| is floored at BACKACTION_FLOOR (|f| <= 1e6).  The rule
+is exact for one emitter.  The gain s (many emitters observed together) is
+kept: a click belongs to one emitter, and the state that emitter has after it
+is given to all of them, so the stored arrivals s log(1 + |psi|^2) change by
+s times what one emitter's click changes.
+
 The backbone (S2P2 layers, LayerNorm'd output u, gate) is SS2P2's; it is read
 only at arrivals, where it sets the background kick.  The softmin rate head
 and the softmax mark head of SS2P2 are not used.
@@ -63,6 +114,7 @@ from .ss2p2i_decoder import price_direction_signs
 DEFAULT_MEMORIES = (1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0)
 KICK_VAR0 = 0.2          # E[(V g)_p^2] of a freshly initialised kick layer (xavier V, gated g)
 DARK_FLOOR = 1e-12
+BACKACTION_FLOOR = 1e-6  # floor of |1 + r| in the state after a click (M6h): |f| <= 1e6
 
 
 def mimic2_init_scales(memories: Sequence[float], bg_memories: Sequence[float], rate: float,
@@ -127,6 +179,8 @@ class Mimic2Decoder(SS2P2SetDecoder):
         type_signs: Optional[Sequence[float]] = None,
         time_quantum: float = 1e-6,
         bg_centre: bool = False,
+        reference: bool = False,
+        backaction: bool = False,
         **_ignore,
     ):
         super().__init__(
@@ -157,6 +211,11 @@ class Mimic2Decoder(SS2P2SetDecoder):
         self.register_buffer("omega", torch.tensor([1.0 / m for m in memories + bg_memories],
                                                     dtype=torch.float64))
         self.bg_centre = bool(bg_centre)
+        self.reference = bool(reference)
+        self.backaction = bool(backaction)
+        if self.backaction and not self.reference:
+            raise ValueError("backaction=True (state after a click, M6h) needs reference=True: "
+                             "the rule divides by the reference amplitude of the type that arrived")
         sc = mimic2_init_scales(memories, bg_memories, target_rate, signed_fraction,
                                 branch_channel, branch_background, fill,
                                 centred_background=self.bg_centre)
@@ -184,9 +243,23 @@ class Mimic2Decoder(SS2P2SetDecoder):
         if self.bg_centre:
             # c [K, P]: how each type turns the backbone's kick size into a kick (M6c)
             self.bg_table = nn.Parameter(torch.randn(self.K, self.P))
-        self.frame_raw = nn.Parameter(torch.randn(self.K, self.n))             # Q = its orthonormal factor
+        frame0 = torch.randn(self.K, self.n)
+        if self.reference:
+            # columns with zero sum: Q starts orthogonal to the constant vector, so equal
+            # reference amplitudes satisfy sum_e beta_e l_e = 0 at the start
+            frame0 = frame0 - frame0.mean(dim=0, keepdim=True)
+        self.frame_raw = nn.Parameter(frame0)                                  # Q = its orthonormal factor
         self.log_gain = nn.Parameter(torch.tensor(math.log(sc["gain"])))
-        self.log_dark = nn.Parameter(torch.full((self.K,), math.log(sc["dark"] / self.K)))
+        if self.reference:
+            # beta = ref_unit * (ref_raw minus its part along the columns of Q).  ref_raw = 1 at the
+            # start, so beta_e = sqrt(d / K): the reference alone gives the starting dark rate (M3h).
+            # The unit keeps the parameter of order one, as alpha does for the amplitude table: an
+            # optimiser step of the size of the learning rate is then a small relative change of beta
+            # (with beta itself as the parameter, about 0.02, a step of 2e-3 was 10% of it).
+            self.register_buffer("ref_unit", torch.tensor(math.sqrt(sc["dark"] / self.K)))
+            self.ref_raw = nn.Parameter(torch.ones(self.K))
+        else:
+            self.log_dark = nn.Parameter(torch.full((self.K,), math.log(sc["dark"] / self.K)))
         self.collect_stats = False
         self._stats: Dict[str, torch.Tensor] = {}
 
@@ -199,7 +272,11 @@ class Mimic2Decoder(SS2P2SetDecoder):
         return torch.exp(self.log_gain)
 
     def dark(self) -> torch.Tensor:
-        """d_e, [K]."""
+        """d_e, [K].  With a reference amplitude the dark counts are the counts
+        of the reference alone, d_e = beta_e^2 (M3h)."""
+        if self.reference:
+            b = self.reference_amplitudes()
+            return b * b + DARK_FLOOR
         return torch.exp(self.log_dark) + DARK_FLOOR
 
     def amplitudes(self) -> torch.Tensor:
@@ -207,8 +284,54 @@ class Mimic2Decoder(SS2P2SetDecoder):
         return self.amp_raw * self.alpha.to(self.amp_raw.dtype)
 
     def frame(self) -> torch.Tensor:
-        """Q, [K, n], orthonormal columns."""
+        """Q, [K, n], orthonormal columns.  With a reference amplitude the
+        factorisation runs in wide precision (see reference_amplitudes)."""
+        if self.reference:
+            return torch.linalg.qr(self.frame_raw.to(self._wide(self.frame_raw.device)), mode="reduced")[0]
         return torch.linalg.qr(self.frame_raw, mode="reduced")[0]
+
+    def reference_amplitudes(self) -> torch.Tensor:
+        """beta, [K] (M3h): the part of the free vector ref_raw orthogonal to
+        the columns of Q, so sum_e beta_e l_e = sqrt(gamma) * (Q^T beta) = 0 by
+        construction.  Wide precision: the fastest analysers carry
+        sqrt(gamma) of order 1e3, and what is left of Q^T beta is multiplied
+        by it in the sum of the type rates.  Cached like the analysers."""
+        if not self.reference:
+            raise RuntimeError("this mimic2 decoder has no reference amplitude (reference=False)")
+        if torch.is_grad_enabled() and (self.frame_raw.requires_grad or self.ref_raw.requires_grad):
+            q = self.frame()
+            r = self.ref_raw.to(q.dtype) * self.ref_unit.to(q.dtype)
+            return r - q @ (q.t() @ r)
+        key = (self.frame_raw._version, self.ref_raw._version, self.frame_raw.device, self.frame_raw.dtype)
+        if getattr(self, "_reference_key", None) != key:
+            q = self.frame().detach()
+            r = self.ref_raw.detach().to(q.dtype) * self.ref_unit.to(q.dtype)
+            self._reference_cached = r - q @ (q.t() @ r)
+            self._reference_key = key
+        return self._reference_cached
+
+    @staticmethod
+    def _click_factor(amp_own: torch.Tensor, ref_own: torch.Tensor) -> torch.Tensor:
+        """f = beta_e / (beta_e + l_e . psi) = 1 / (1 + r)  (M6h), with
+        |beta_e + l_e . psi| floored at BACKACTION_FLOOR |beta_e| (and at the
+        smallest normal number, so that an empty field with beta_e = 0 gives
+        f = 0 and stays empty)."""
+        den = ref_own + amp_own
+        lim = BACKACTION_FLOOR * ref_own.abs() + torch.finfo(den.dtype).tiny
+        den = torch.where(den.abs() < lim, torch.where(den < 0, -lim, lim), den)
+        return ref_own / den
+
+    @torch.no_grad()
+    def click_factors(self, psi: torch.Tensor, types: torch.Tensor) -> torch.Tensor:
+        """f of M6h for fields psi [..., n] at their left limits and the types
+        [...] that arrive there -> [...] (wide).  All ones without the rule."""
+        w = self._wide(psi.device)
+        if not self.backaction:
+            return torch.ones(psi.shape[:-1], device=psi.device, dtype=w)
+        L = self.analysers().to(w)
+        b = self.reference_amplitudes().to(w)
+        amp_own = (psi.to(w) * L[types]).sum(dim=-1)
+        return self._click_factor(amp_own, b[types])
 
     def analysers(self) -> torch.Tensor:
         """L, [K, n]: row e is l_e = Q[e, :] sqrt(gamma), so L^T L = diag(gamma).
@@ -239,7 +362,8 @@ class Mimic2Decoder(SS2P2SetDecoder):
         return h[..., :H], h[..., H:]
 
     def field_type_rates(self, psi: torch.Tensor, analysers: Optional[torch.Tensor] = None) -> torch.Tensor:
-        """rate_e / s for a field psi [..., n] -> [..., K]  (M3 without the gain).
+        """rate_e / s for a field psi [..., n] -> [..., K]  (M3, or M3h with a
+        reference amplitude, without the gain).
         Computed in wide precision whatever the input (float32 matrix products
         may run in TF32 on a GPU, three significant digits), returned in the
         input's dtype."""
@@ -247,7 +371,12 @@ class Mimic2Decoder(SS2P2SetDecoder):
         L = (self.analysers() if analysers is None else analysers).to(w)
         f = psi.to(w)
         amp = f @ L.t()
-        norm1 = 1.0 + (f * f).sum(dim=-1, keepdim=True)
+        energy = (f * f).sum(dim=-1, keepdim=True)
+        norm1 = 1.0 + energy
+        if self.reference:
+            # ((l.psi)^2 + 2 beta l.psi) / (1 + |psi|^2) + beta^2, written as a sum of squares
+            b = self.reference_amplitudes().to(w)
+            return (((amp + b) ** 2 + b * b * energy) / norm1 + DARK_FLOOR).to(psi.dtype)
         return (amp * amp / norm1 + self.dark().to(w)).to(psi.dtype)
 
     def field_rate(self, psi: torch.Tensor) -> torch.Tensor:
@@ -313,7 +442,7 @@ class Mimic2Decoder(SS2P2SetDecoder):
         return self.kick(g) * self.beta.to(u_right.dtype)
 
     @torch.no_grad()
-    def _mark_probs(self, a1, kicks, types, typed, psi0, L, dark, A, C=None):
+    def _mark_probs(self, a1, kicks, types, typed, psi0, L, dark, A, C=None, ref=None):
         """p(e | t_i) at every arrival of a window, [B, N, K].
 
         The centred jump of arrival i needs p at its left limit, which depends
@@ -322,6 +451,11 @@ class Mimic2Decoder(SS2P2SetDecoder):
         then rebuilt by the parallel scan with these probabilities fixed.
         With a table C [K, P] the background kick is the centred one (M6c):
         `kicks` then holds the kick sizes V g(t_i-).
+        With reference amplitudes ref [K] the type rates are M3h (`dark` is
+        then not used: the dark counts are ref^2).
+        Returns (p, f): f [B, N] is the factor of M6h by which the click of
+        arrival i rescales the field before the jump is added (None without
+        the rule; 1 at untyped arrivals).
         """
         B, N, _ = a1.shape
         R = self.R
@@ -331,19 +465,35 @@ class Mimic2Decoder(SS2P2SetDecoder):
         types, typed = types.to(cpu), typed.to(cpu, a1.dtype)
         if C is not None:
             C = C.to(cpu, a1.dtype)
+        if ref is not None:
+            ref = ref.to(cpu, a1.dtype)
+            ref2 = ref * ref
         out = torch.empty(B, N, self.K, dtype=a1.dtype)
+        back = self.backaction and ref is not None
+        fac = torch.ones(B, N, dtype=a1.dtype) if back else None
         for i in range(N):
             psi = psi * a1[:, i]
             amp = psi @ Lt
-            rel = amp * amp / (1.0 + (psi * psi).sum(dim=-1, keepdim=True)) + dark
+            energy = (psi * psi).sum(dim=-1, keepdim=True)
+            if ref is None:
+                rel = amp * amp / (1.0 + energy) + dark
+            else:
+                rel = ((amp + ref) ** 2 + ref2 * energy) / (1.0 + energy) + DARK_FLOOR
             p = rel / rel.sum(dim=-1, keepdim=True)
             out[:, i] = p
+            if back:
+                # M6h: the click of detector e_i, Psi <- (L_e + beta_e) Psi, before the jump
+                e = types[:, i:i + 1]
+                f = self._click_factor(amp.gather(1, e).squeeze(1), ref[types[:, i]])
+                f = torch.where(typed[:, i] > 0, f, torch.ones_like(f))
+                fac[:, i] = f
+                psi = psi * f.unsqueeze(-1)
             psi[:, :R] += (A[types[:, i]] - p @ A) * typed[:, i:i + 1]
             if C is None:
                 psi[:, R:] += kicks[:, i]
             else:
                 psi[:, R:] += (C[types[:, i]] - p @ C) * kicks[:, i] * typed[:, i:i + 1]
-        return out
+        return out, fac
 
     def _field_scan(self, marks, dt, kicks, psi0):
         """Left / right limits of psi over a window.  dt [B, N] (wide), kicks
@@ -361,18 +511,30 @@ class Mimic2Decoder(SS2P2SetDecoder):
         kicks = kicks.to(w)
         psi0w = dt.new_zeros(B, self.n) if psi0 is None else psi0.to(w)
         C = self.bg_table.to(w) if self.bg_centre else None                        # [K, P]
-        p = self._mark_probs(a1.detach(), kicks.detach(), types, typed, psi0w.detach(),
-                             L.detach(), self.dark().detach(), A.detach(),
-                             C=None if C is None else C.detach()).to(device=dt.device, dtype=w)
+        ref = self.reference_amplitudes().detach() if self.reference else None    # M3h
+        p, fac = self._mark_probs(a1.detach(), kicks.detach(), types, typed, psi0w.detach(),
+                                  L.detach(), self.dark().detach(), A.detach(),
+                                  C=None if C is None else C.detach(), ref=ref)
+        p = p.to(device=dt.device, dtype=w)
         J = (A[types] - p @ A) * typed.unsqueeze(-1)                                # [B, N, R]
         if C is not None:
             kicks = (C[types] - p @ C) * kicks * typed.unsqueeze(-1)                # M6c, [B, N, P]
         jump = torch.cat([J, kicks], dim=-1)                                        # [B, N, n]
         jump_prev = torch.cat([jump.new_zeros(B, 1, self.n), jump[:, :-1]], dim=1)
-        left = self._scan_doubling(psi0w, a1, a1 * jump_prev)                       # [B, N, n]
-        right = torch.cat([psi0w.unsqueeze(1), left + jump], dim=1)                 # [B, N+1, n]
+        if fac is None:
+            left = self._scan_doubling(psi0w, a1, a1 * jump_prev)                   # [B, N, n]
+            mid = left
+        else:
+            # M6h: right_i = f_i left_i + jump_i, so left_i = a_i (f_{i-1} left_{i-1} + jump_{i-1}).
+            # f is fixed (no gradient), which keeps the recursion linear in the jumps.
+            fac = fac.to(device=dt.device, dtype=w).unsqueeze(-1)                   # [B, N, 1]
+            fac_prev = torch.cat([fac.new_ones(B, 1, 1), fac[:, :-1]], dim=1)
+            left = self._scan_doubling(psi0w, a1 * fac_prev, a1 * jump_prev)        # [B, N, n]
+            mid = left * fac                                                        # field after the click
+        right = torch.cat([psi0w.unsqueeze(1), mid + jump], dim=1)                  # [B, N+1, n]
         if self.collect_stats:
-            self._accumulate_stats(dt, left.detach(), right.detach(), J.detach(), kicks.detach(), typed)
+            self._accumulate_stats(dt, left.detach(), right.detach(), J.detach(), kicks.detach(), typed,
+                                   mid=mid.detach(), fac=None if fac is None else fac.squeeze(-1))
         return right, left
 
     # ------------------------------------------------------------- state plumbing
@@ -458,7 +620,9 @@ class Mimic2Decoder(SS2P2SetDecoder):
             self._stats[k] = v if k not in self._stats else self._stats[k] + v
 
     @torch.no_grad()
-    def _accumulate_stats(self, dt, left, right, J, kicks, typed) -> None:
+    def _accumulate_stats(self, dt, left, right, J, kicks, typed, mid=None, fac=None) -> None:
+        """mid: the field after the click and before the jump (M6h; the left
+        limit without the rule), fac [B, N] the factor of the click."""
         R = self.R
         gamma = 2.0 * self.omega.to(device=dt.device, dtype=dt.dtype)
         r0 = right[:, :-1]                                             # field each gap starts from
@@ -467,14 +631,35 @@ class Mimic2Decoder(SS2P2SetDecoder):
         n0 = 1.0 + e0.sum(dim=-1)
         l2 = (left * left).sum(dim=-1)
         r2 = (right[:, 1:] ** 2).sum(dim=-1)
+        if mid is None:
+            mid = left
+        if fac is not None:
+            m2 = (mid * mid).sum(dim=-1)
+            tf = fac[typed > 0]
+            self._add({
+                "stored_click": (torch.log1p(m2) - torch.log1p(l2)).sum(),       # / s, the click alone
+                "click_energy": (mid * mid - left * left).sum(dim=(0, 1)),       # [n]
+                "click_flips": (tf < 0).to(dt.dtype).sum(),
+                "click_small": (tf.abs() < 0.5).to(dt.dtype).sum(),
+                "click_large": (tf.abs() > 2.0).to(dt.dtype).sum(),
+                "click_log_abs": torch.log(tf.abs().clamp_min(1e-300)).sum(),
+                # interference of the jump with the field after the click.  It need not vanish
+                # on average for a centred jump: f and the jump both depend on the type drawn.
+                "cross_z_click": (2.0 * mid[..., :R] * J).sum(dim=(0, 1)),       # [R]
+                "cross_b_click": (2.0 * mid[..., R:] * kicks).sum(dim=(0, 1)),   # [P]
+            })
+        # energy_in is what the JUMP adds (right^2 - mid^2); what the click itself changes is
+        # click_energy.  cross_z / cross_b keep the left limit: 2 psi(t-) . jump has mean zero
+        # for a centred jump with or without the click, so cross / self stays the centring check.
+        # Without the rule mid is the left limit and nothing changes.
         self._add({
             "time": dt.sum(),
             "n_arrivals": torch.tensor(float(dt.numel()), device=dt.device, dtype=dt.dtype),
             "n_typed": typed.sum(),
             "field_comp": (-torch.log1p(-lost.sum(dim=-1) / n0)).sum(),         # / s
-            "stored_added": (torch.log1p(r2) - torch.log1p(l2)).sum(),          # / s
+            "stored_added": (torch.log1p(r2) - torch.log1p(l2)).sum(),          # / s, click and jump
             "energy_out": lost.sum(dim=(0, 1)),                                  # [n]
-            "energy_in": (right[:, 1:] ** 2 - left ** 2).sum(dim=(0, 1)),        # [n]
+            "energy_in": (right[:, 1:] ** 2 - mid ** 2).sum(dim=(0, 1)),         # [n]
             "left_energy": (left * left).sum(dim=(0, 1)),                        # [n]
             "inv_norm": (1.0 / (1.0 + l2)).sum(),
             "self_z": (J * J).sum(dim=(0, 1)),                                   # [R]
@@ -504,6 +689,16 @@ class Mimic2Decoder(SS2P2SetDecoder):
         energy_out_share: share of the released energy per mode.  cross / self:
         for the energy an arrival adds to a mode, the term 2 psi . jump over
         |jump|^2 (interference with the standing field over the jump's own).
+        The standing field of that term is the left limit, so the ratio is
+        near zero for centred jumps with or without the click rule M6h.  With
+        the rule, *_cross_after_click_over_self is the same ratio against the
+        field after the click (what the jump's energy really interferes with;
+        not zero on average, the factor and the jump both depend on the
+        type), and n_branch splits into the stored arrivals the click itself
+        changes (n_branch_click, the factor f applied to the field) and those
+        the jump adds (n_branch_jump).  click_*: shares of typed arrivals
+        whose f is negative (every mode changes sign), below 0.5 and above 2
+        in size, and the mean of log |f|.
         """
         s = self._stats
         if not s or float(s.get("n_arrivals", 0.0)) <= 0:
@@ -516,6 +711,7 @@ class Mimic2Decoder(SS2P2SetDecoder):
         ratio = lambda a, b: [float(x) / float(y) if float(y) > 0 else float("nan") for x, y in zip(a, b)]
         out = {
             "gain": gain, "dark_rate": gain * d, "ceiling": self.rate_bounds()[1],
+            "reference_amplitude": bool(self.reference),      # True: dark_rate is the reference's rate s |beta|^2
             "memories": [1.0 / float(o) for o in self.omega],
             "channel_modes": self.R, "background_modes": self.P,
             "data_rate": n_arr / T if T > 0 else float("nan"),
@@ -532,6 +728,20 @@ class Mimic2Decoder(SS2P2SetDecoder):
             "amp_signed_mean": [float((self.amp_raw[:, r] * self.type_signs).sum()
                                       / self.type_signs.abs().sum().clamp_min(1.0)) for r in range(self.R)],
         }
+        out["click_rule"] = bool(self.backaction)          # True: state after a click is (L_e + beta_e) Psi (M6h)
+        if "stored_click" in s:
+            n_typed = max(float(s["n_typed"]), 1.0)
+            n_click = gain * float(s["stored_click"]) / n_arr
+            out.update({
+                "n_branch_click": n_click, "n_branch_jump": n_branch - n_click,
+                "click_energy_per_arrival": (s["click_energy"] / n_arr).tolist(),
+                "click_flip_share": float(s["click_flips"]) / n_typed,
+                "click_small_share": float(s["click_small"]) / n_typed,
+                "click_large_share": float(s["click_large"]) / n_typed,
+                "click_mean_log_abs_factor": float(s["click_log_abs"]) / n_typed,
+                "channel_cross_after_click_over_self": ratio(s["cross_z_click"], s["self_z"]),
+                "background_cross_after_click_over_self": ratio(s["cross_b_click"], s["self_b"]),
+            })
         if "n_left" in s and float(s["n_left"]) > 0:
             out["dark_share_at_events"] = float(s["sum_dark_share"] / s["n_left"])
         unsigned = self.type_signs == 0

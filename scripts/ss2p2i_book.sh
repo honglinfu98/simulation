@@ -98,7 +98,8 @@ DEVICE="${DEVICE:-cuda}"
 HIDDEN="${HIDDEN:-64}"
 
 # mimic2 (added 2026-11-29): the photon-counting rate law of mimic2_decoder.py
-# as a fourth arm, tasks 10-12 -> mimic2 s1-3.  Same backbone, data, split,
+# as a fourth arm, tasks 10-12 -> mimic2 s1-3 (a fifth arm, mimic3, tasks 13-15,
+# is the same decoder under fixed options, see ARMS below).  Same backbone, data, split,
 # optimiser and stages as the other arms.  It takes train.py's defaults for
 # mimic2 (closed-form compensator, log lambda over every arrival); z_max, the
 # channel memories above and q0 do not apply to it.  M2_MEMORIES are the
@@ -113,9 +114,27 @@ M2_MEMORIES="${M2_MEMORIES:-1e-6,1e-5,1e-4,1e-3,1e-2,1e-1,1,10,100}"; M2_MEMORIE
 # rollout settings, the kappa of sf_r1 (or TRACE_K), outputs sf_trace_r<seed>/,
 # field_trace.npz, field_trace.txt; nothing else in the task folder is touched.
 M2_BG_CENTRE="${M2_BG_CENTRE:-0}"; export M2_BG_CENTRE     # read by the settings check below
+# M2_REFERENCE=1 (added 2026-12-03): reference amplitude in the type rates, M3h
+# of mimic2_decoder.py: rate_e = s[((l_e.psi)^2 + 2 beta_e l_e.psi)/(1+|psi|^2)
+# + beta_e^2] with sum_e beta_e l_e = 0.  A training option; the later stages
+# read it from the checkpoint's config.
+M2_REFERENCE="${M2_REFERENCE:-0}"; export M2_REFERENCE     # read by the settings check below
+# M2_BACKACTION (added 2026-12-03, read only with M2_REFERENCE=1).  1 (default):
+# the state after a click of homodyne counting, M6h of mimic2_decoder.py, the
+# field is divided by 1 + l_e.psi / beta_e before the jump is added.  0: the
+# jump only (--mimic2-no-backaction), the rule before M6h.  A training option;
+# the later stages read it from the checkpoint's config.
+M2_BACKACTION="${M2_BACKACTION:-1}"; export M2_BACKACTION  # read by the settings check below
 FIELD_TRACE="${FIELD_TRACE:-0}"
 TRACE_REAL_WINDOWS="${TRACE_REAL_WINDOWS:-2048}"
-ARMS=(intf-base intf-twin intf-full mimic2)
+# mimic3 (the user's name, 2026-12-03), tasks 13-15 -> mimic3 s1-3: the mimic2
+# decoder with centred jumps in every mode (M6c), the reference amplitude in the
+# type rates (M3h) and the state after a click of homodyne counting (M6h).  It
+# is train.py --decoder-type mimic3; M2_BG_CENTRE, M2_REFERENCE and M2_BACKACTION
+# are set to 1 for it, whatever was passed.  Task folders and result files carry
+# the tag mimic3-s<seed>; the configuration stores decoder_type mimic2 and
+# model_name mimic3.
+ARMS=(intf-base intf-twin intf-full mimic2 mimic3)
 T="${SGE_TASK_ID:-1}"
 case "$T" in ''|*[!0-9]*) T=1 ;; esac          # non-array submissions set SGE_TASK_ID=undefined
 AI=$(( (T - 1) / 3 ))
@@ -126,9 +145,17 @@ case "$ARM" in
   intf-twin) EXTRA="--decoder-type ss2p2i --intf-mode self --intf-memories $MEMORIES --intf-q0 $Q0" ;;
   intf-full) EXTRA="--decoder-type ss2p2i --intf-mode full --intf-memories $MEMORIES --intf-q0 $Q0" ;;
   mimic2)    EXTRA="--decoder-type mimic2 --mimic2-memories $M2_MEMORIES"
-             [ "$M2_BG_CENTRE" = "1" ] && EXTRA="$EXTRA --mimic2-bg-centre" ;;
+             [ "$M2_BG_CENTRE" = "1" ] && EXTRA="$EXTRA --mimic2-bg-centre"
+             if [ "$M2_REFERENCE" = "1" ]; then
+               EXTRA="$EXTRA --mimic2-reference"
+               if [ "$M2_BACKACTION" = "0" ]; then EXTRA="$EXTRA --mimic2-no-backaction"; fi
+             fi ;;
+  mimic3)    M2_BG_CENTRE=1; M2_REFERENCE=1; M2_BACKACTION=1      # exported above: the settings check reads them
+             EXTRA="--decoder-type mimic3 --mimic2-memories $M2_MEMORIES" ;;
   *) echo "bad task id $T"; exit 2 ;;
 esac
+IS_M2=0; case "$ARM" in mimic2|mimic3) IS_M2=1 ;; esac      # the arms of the mimic2 decoder
+export M2_ARM="$ARM"                                        # read by the settings check below
 EXTRA="$EXTRA --s2p2-layers 2 --ss2p2-wnorm-cap $ZMAX --target-rate -1 --tbptt --s2p2-scan --stateful-val"
 EXTRA="$EXTRA --split-mode day --split-days $SPLIT_DAYS --event-schema $SCHEMA"
 TAG="${ARM}-s${SEED}"
@@ -138,7 +165,7 @@ SF_COMMON="--sampler thinning-exact --calibrate-sampler thinning-exact --warm-wi
 # bound; inversion inverts the closed-form compensator.  Both are exact
 # samplers of the same process.
 CLOSED_SAMPLER="${CLOSED_SAMPLER:-thinning}"
-[ "$ARM" = mimic2 ] && SF_COMMON="$SF_COMMON --closed-sampler $CLOSED_SAMPLER"
+[ "$IS_M2" = 1 ] && SF_COMMON="$SF_COMMON --closed-sampler $CLOSED_SAMPLER"
 SF_CAL="--calibrate-rate -1 --calibrate-split val --calibrate-probe-duration $ROLLOUT_DURATION --calibrate-final-tol $CAL_TOL --calibrate-bracket-step $CAL_STEP"
 
 cd "$REPO" || { echo "REPO_NOT_VISIBLE $REPO on $(hostname)"; exit 1; }
@@ -203,10 +230,16 @@ if a.decoder_type == "mimic2":
     import os
     ok = (a.compensator == "closed" and a.count_untyped is True
           and "compensator" in filled and "count_untyped" in filled
-          and bool(a.mimic2_bg_centre) == (os.environ.get("M2_BG_CENTRE", "0") == "1"))
-    print(f"decoder=mimic2 compensator={a.compensator} count_untyped={a.count_untyped} "
+          and bool(a.mimic2_bg_centre) == (os.environ.get("M2_BG_CENTRE", "0") == "1")
+          and bool(a.mimic2_reference) == (os.environ.get("M2_REFERENCE", "0") == "1"))
+    click = bool(a.mimic2_reference) and not bool(a.mimic2_no_backaction)       # M6h, as train.py resolves it
+    ok = ok and click == (os.environ.get("M2_REFERENCE", "0") == "1" and os.environ.get("M2_BACKACTION", "1") == "1")
+    if os.environ.get("M2_ARM") == "mimic3":       # the arm mimic3 must resolve to the model mimic3
+        ok = ok and a.model_name == "mimic3" and bool(a.mimic2_bg_centre) and bool(a.mimic2_reference) and click
+    print(f"decoder=mimic2 model={a.model_name} compensator={a.compensator} count_untyped={a.count_untyped} "
           f"memories_s={a.mimic2_memories} bg_memories_s={a.mimic2_bg_memories or 'same'} "
-          f"time_quantum_s={a.mimic2_time_quantum} bg_centre={a.mimic2_bg_centre} event_schema={a.event_schema} "
+          f"time_quantum_s={a.mimic2_time_quantum} bg_centre={a.mimic2_bg_centre} "
+          f"reference={a.mimic2_reference} click_rule={click} event_schema={a.event_schema} "
           f"split={a.split_mode}:{a.split_days} from_decoder_defaults={'+'.join(filled) or 'none'} ok={ok}")
     sys.exit(0 if ok else 3)
 print(f"decoder={a.decoder_type} compensator={a.compensator} count_untyped={a.count_untyped} "
@@ -222,7 +255,7 @@ log "SETTINGS $(echo "$SETTINGS" | tail -1)"
 
 if [ "${RUN_TESTS:-0}" = "1" ]; then
   log "TESTS $(date)"
-  TESTFILE=tests/test_ss2p2i.py; [ "$ARM" = mimic2 ] && TESTFILE=tests/test_mimic2.py
+  TESTFILE=tests/test_ss2p2i.py; [ "$IS_M2" = 1 ] && TESTFILE=tests/test_mimic2.py
   python3 -u "$TESTFILE" > "$B/tests.log" 2>&1; TEST_RC=$?
   tail -2 "$B/tests.log" | tee -a "$ML"
   [ "$TEST_RC" -eq 0 ] || fail tests "$TEST_RC"
@@ -247,7 +280,7 @@ TRAIN_RC=$?
 log "TRAIN_RC=$TRAIN_RC"
 { [ "$TRAIN_RC" -eq 0 ] && [ -s "$CKPT" ]; } || { tail -25 "$B/train.log" | tee -a "$ML"; fail train "$TRAIN_RC"; }
 grep -E "Loaded compact store|Target rate|ss2p2i settings|mimic2 settings|mimic2 field|Interference channel|Rate ceiling|Compensator|Stateful validation:" "$B/train.log" | cut -c1-400 | tee -a "$ML"
-if [ "$ARM" = mimic2 ]; then grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-2400 | tee -a "$ML"
+if [ "$IS_M2" = 1 ]; then grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-2400 | tee -a "$ML"
 else grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-600 | tee -a "$ML"; fi
 python3 -c "
 import json, sys
@@ -256,8 +289,8 @@ keys = ('decoder_type', 'quad_compensator', 'count_untyped_arrivals', 'ss2p2_wno
         'intf_mode', 'intf_memories', 'intf_q0', 'event_schema', 'split_mode', 'split_days', 'target_rate',
         'intf_signed_fraction', 'intf_alpha_init', 's2p2_consistent_query')
 if c.get('decoder_type') == 'mimic2':
-    keys = ('decoder_type', 'compensator', 'count_untyped_arrivals', 'mimic2_memories', 'mimic2_bg_memories',
-            'mimic2_time_quantum', 'mimic2_bg_centre', 'mimic2_branch_channel', 'mimic2_branch_background', 'mimic2_fill',
+    keys = ('decoder_type', 'model_name', 'compensator', 'count_untyped_arrivals', 'mimic2_memories', 'mimic2_bg_memories',
+            'mimic2_time_quantum', 'mimic2_bg_centre', 'mimic2_reference', 'mimic2_backaction', 'mimic2_branch_channel', 'mimic2_branch_background', 'mimic2_fill',
             'mimic2_init_scales', 'event_schema', 'split_mode', 'split_days', 'target_rate',
             'intf_signed_fraction', 's2p2_consistent_query')
 print('CONFIG', json.dumps({k: c.get(k) for k in keys}))" "$B/train/config.json" | tee -a "$ML"
@@ -304,10 +337,10 @@ trace_report(){
     --piece "$ROLLOUT_DURATION" --device "$DEVICE" --json "$B/field_trace.json" > "$B/field_trace.txt" 2>&1 \
     || { tail -15 "$B/field_trace.txt" | tee -a "$ML"; log "TRACE_REPORT_FAILED (not fatal)"; return 0; }
   log "TRACE_REPORT $B/field_trace.txt ($(grep -c . "$B/field_trace.txt") lines)"
-  grep -E "^CENTRING" "$B/field_trace.txt" | cut -c1-400 | tee -a "$ML"
+  grep -E "^(CENTRING|CLICK)" "$B/field_trace.txt" | cut -c1-400 | tee -a "$ML"
 }
 TRACE_FLAGS=""
-[ "$FIELD_TRACE" = "1" ] && [ "$ARM" = mimic2 ] && TRACE_FLAGS="--field-trace $B/field_trace.npz"
+[ "$FIELD_TRACE" = "1" ] && [ "$IS_M2" = 1 ] && TRACE_FLAGS="--field-trace $B/field_trace.npz"
 kappa_of(){ python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['rate_scale_k'])" "$1"; }
 # best_probe_k <sf log>: the kappa of the calibration probe whose rate is
 # closest to the target in log ratio ("CAL probe k=K -> rate R (target T)").
@@ -363,7 +396,7 @@ done
 fi    # want sf
 
 if [ "$STAGE" = trace ]; then
-  [ "$ARM" = mimic2 ] || fail trace_needs_mimic2 2
+  [ "$IS_M2" = 1 ] || fail trace_needs_mimic2 2
   TK="${TRACE_K:-}"
   if [ -z "$TK" ]; then
     FIRST_R="${ROLLOUT_SEEDS%% *}"

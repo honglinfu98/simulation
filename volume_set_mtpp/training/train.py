@@ -326,6 +326,32 @@ BASE_DEFAULTS = {'compensator': 'endpoint', 'count_untyped': False, 'ss2p2_wnorm
 # mimic2: the compensator is the decoder's closed form; the cap argument is unused.
 MIMIC2_DEFAULTS = {'compensator': 'closed', 'count_untyped': True, 'ss2p2_wnorm_cap': 6.0}
 DECODER_DEFAULTS = {'ss2p2i': INTF_DEFAULTS, 'mimic2': MIMIC2_DEFAULTS}
+# mimic3 (the user's name, 2026-12-03): the mimic2 decoder with centred jumps in every mode
+# (M6c), the reference amplitude in the type rates (M3h) and the state after a click of
+# homodyne counting (M6h).  It is a name for one setting of that decoder: the configuration
+# stores decoder_type = 'mimic2' with the options on, and model_name = 'mimic3', so every
+# script that loads a checkpoint works unchanged.
+MODEL_ALIASES = {'mimic3': ('mimic2', {'mimic2_bg_centre': True, 'mimic2_reference': True})}
+
+
+def resolve_model_name(args):
+    """Resolve a model name given as --decoder-type (mimic3) to its decoder and options, and
+    set args.model_name.  mimic2 with the three options of mimic3 on is named mimic3 as well.
+    Calling it again changes nothing."""
+    name = args.decoder_type
+    if name in MODEL_ALIASES:
+        if getattr(args, 'mimic2_no_backaction', False):
+            raise SystemExit(f'--decoder-type {name} applies the click (M6h); '
+                             '--mimic2-no-backaction contradicts it')
+        args.decoder_type, options = MODEL_ALIASES[name]
+        for key, value in options.items():
+            setattr(args, key, value)
+    if (args.decoder_type == 'mimic2' and getattr(args, 'mimic2_bg_centre', False)
+            and getattr(args, 'mimic2_reference', False)
+            and not getattr(args, 'mimic2_no_backaction', False)):
+        name = 'mimic3'
+    args.model_name = name
+    return name
 
 
 def resolve_decoder_defaults(args):
@@ -340,6 +366,7 @@ def resolve_decoder_defaults(args):
 
     Returns the names of the arguments that were filled.
     """
+    resolve_model_name(args)      # mimic3 -> the mimic2 decoder with its three options
     # mimic2: its closed-form compensator and every arrival
     table = dict(DECODER_DEFAULTS.get(args.decoder_type, BASE_DEFAULTS))
     if getattr(args, 'mc_compensator', False):
@@ -526,6 +553,15 @@ def build_parser():
     parser.add_argument('--mimic2-bg-centre', action='store_true',
                         help='--decoder-type mimic2: centred background kicks (M6c), '
                              '(c_e - cbar) * V g(t-) with mean zero given the past, in place of V g(t+)')
+    parser.add_argument('--mimic2-reference', action='store_true',
+                        help='--decoder-type mimic2: reference amplitude in the type rates (M3h), '
+                             'rate_e = s[((l_e.psi)^2 + 2 beta_e l_e.psi)/(1+|psi|^2) + beta_e^2] with '
+                             'sum_e beta_e l_e = 0; the dark counts are then beta_e^2.  Since 2026-12-03 '
+                             'this also switches on the state after a click of homodyne counting (M6h), '
+                             'psi <- psi / (1 + l_e.psi / beta_e) before the jump')
+    parser.add_argument('--mimic2-no-backaction', action='store_true',
+                        help='--decoder-type mimic2 --mimic2-reference: leave the field in place at an '
+                             'arrival and add the jump only (the rule before M6h), for comparisons')
     parser.add_argument('--mimic2-time-quantum', type=float, default=1e-6,
                         help='--decoder-type mimic2: clock tick of the feed in seconds; observed gaps '
                              'are rounded to it (0 = off)')
@@ -546,13 +582,15 @@ def build_parser():
     parser.add_argument('--no-count-untyped', dest='count_untyped', action='store_false', default=None,
                         help='sum log lambda over typed arrivals only')
     parser.add_argument('--decoder-type',
-                        choices=['hawkes', 'rmtpp', 's2p2', 'ss2p2', 'ss2p2i', 'mimic2', 'lgm', 'lstm', 'sahp', 'ct-lstm', 'pct-lstm', 'pct-s2p2', 'dec-s2p2', 'mex-s2p2', 'ptp-s2p2', 's2p2-pub'],
+                        choices=['hawkes', 'rmtpp', 's2p2', 'ss2p2', 'ss2p2i', 'mimic2', 'mimic3', 'lgm', 'lstm', 'sahp', 'ct-lstm', 'pct-lstm', 'pct-s2p2', 'dec-s2p2', 'mex-s2p2', 'ptp-s2p2', 's2p2-pub'],
                         default='hawkes',
                         help='Decoder/backbone: SS2P2 (ours), or baselines: S2P2 diagonal SSM, '
                              'faithful published S2P2 (s2p2-pub: complex DPLR, per-type '
                              'ScaledSoftplus head), Neural Hawkes CT-LSTM (hawkes/ct-lstm), '
                              'RMTPP LSTM, plain LSTM, SAHP causal attention, per-type '
-                             'parallel CT-LSTM (pct-lstm)')
+                             'parallel CT-LSTM (pct-lstm).  mimic3 = mimic2 with --mimic2-bg-centre '
+                             '--mimic2-reference and the click (M6h); stored as decoder_type mimic2, '
+                             'model_name mimic3')
     parser.add_argument('--pub-state-dim', type=int, default=64,
                         help='Complex state dim P per layer for --decoder-type s2p2-pub')
     parser.add_argument('--pub-layers', type=int, default=2,
@@ -631,7 +669,8 @@ def main():
     if args.decoder_type == 'mimic2':
         if args.compensator != 'closed':
             raise SystemExit('--decoder-type mimic2 has a closed-form compensator; --compensator must be closed')
-        print(f"mimic2 settings: compensator={args.compensator}, count_untyped={args.count_untyped}, "
+        print(f"mimic2 settings: model name={args.model_name}, compensator={args.compensator}, "
+              f"count_untyped={args.count_untyped}, "
               f"memories={args.mimic2_memories} s, time quantum {args.mimic2_time_quantum} s "
               f"(decoder defaults used for: {', '.join(filled) or 'none'})")
     elif args.compensator == 'closed':
@@ -669,6 +708,7 @@ def main():
         'set_loss_weight': args.set_loss_weight,
         'set_loss_reduction': args.set_loss_reduction,
         'decoder_type': args.decoder_type,
+        'model_name': args.model_name,       # 'mimic3' for mimic2 with M6c + M3h + M6h, else the decoder type
         'pct_tower_dim': args.pct_tower_dim,
         'pct_state_dim': args.pct_state_dim,
         'pct_layers': args.pct_layers,
@@ -728,6 +768,8 @@ def main():
         'mimic2_fill': args.mimic2_fill,
         'mimic2_time_quantum': args.mimic2_time_quantum,
         'mimic2_bg_centre': bool(args.mimic2_bg_centre),
+        'mimic2_reference': bool(args.mimic2_reference),
+        'mimic2_backaction': bool(args.mimic2_reference) and not bool(args.mimic2_no_backaction),
         'potential_head': args.potential_head,
         'trust_region_cap': args.trust_region_cap,
         'trust_region_k': args.trust_region_k,
@@ -823,7 +865,9 @@ def main():
             print(f"mimic2 field: channel memories={config['mimic2_memories']} s background memories={bg} s "
                   f"signed scored fraction rho={rho:.4f} (TRAIN split) init gain={sc['gain']:.5g} "
                   f"alpha={sc['alpha']:.5g} beta={[float(f'{b:.3g}') for b in sc['beta']]} "
-                  f"dark rate={sc['gain'] * sc['dark']:.5g}/s")
+                  f"dark rate={sc['gain'] * sc['dark']:.5g}/s "
+                  f"type rates={'M3h (reference amplitude, dark counts beta_e^2)' if args.mimic2_reference else 'M3 (dark counts d_e)'} "
+                  f"state after an arrival={'M6h (click (L_e + beta_e) Psi, then the jump)' if config['mimic2_backaction'] else 'the jump only'}")
         with open(config_path, 'w') as f:
             json.dump(config, f, indent=2)
 

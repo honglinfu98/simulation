@@ -32,6 +32,16 @@ For each of the two streams it reports
 A sequence is one simulated rollout (600 s); the real stream is cut into
 pieces of the same length.
 
+Checkpoints with the click rule (M6h of mimic2_decoder.py, added 2026-12-03):
+an arrival of type e first multiplies the whole field by
+f = beta_e / (beta_e + l_e . psi) and then adds the jump, so the trace holds f
+(`factor`) next to the jump.  Cross / self in A and D keeps the field at the
+left limit, against which a centred jump has mean zero with or without the
+click; the share of the energy put in uses the field after the click.  The
+jump statistics leave out arrivals with |f| above CLICK_OK (f is recomputed
+for the trace, and the jump recovered from it is unreliable where f is
+large), and section A2 reports what the click itself does.
+
 Usage:
   mimic2_field_trace.py --trace field_trace.npz [--checkpoint CKPT --data-dir DATA
       --cache-dir CACHE --max-files 7 --real-windows 2048] [--json out.json]
@@ -44,6 +54,7 @@ import numpy as np
 BURST_FACTOR = 10.0          # a burst second holds at least this many times the mean count
 SLOW_FROM = 1.0              # "slow" modes: memory of at least this many seconds
 K_WINDOW = 0.010             # section D counts the arrivals of the preceding 10 ms
+CLICK_OK = 10.0              # jump statistics use arrivals whose click factor has |f| <= this
 
 
 def fmt(v, w=10):
@@ -84,13 +95,22 @@ def analyse(tr, label, tag):
     gamma = 2.0 / mem
     e_left = left * left
     l2 = e_left.sum(1)
-    right = left + jump
+    # click rule M6h: right = f * left + jump; without it f = 1 and mid is the left limit
+    fac = np.asarray(tr["factor"], dtype=np.float64)[order][keep] if "factor" in tr else None
+    mid = left if fac is None else left * fac[:, None]         # field the jump is added to
+    right = mid + jump
     r2 = (right * right).sum(1)
     inv = 1.0 / (1.0 + l2)
     stored = gain * (np.log1p(r2) - np.log1p(l2))              # stored arrivals this arrival adds
+    used = np.ones(M, dtype=bool) if fac is None else np.abs(fac) <= CLICK_OK
+    jump = np.where(used[:, None], jump, 0.0)                  # jump statistics: reliable rows only
     self_e = jump * jump
+    # cross / self keeps the left limit: 2 psi(t-) . jump has mean zero for a centred jump with or
+    # without the click, so it stays the centring check.  The energy the jump really adds
+    # interferes with the field after the click (e_in).
     cross_e = 2.0 * left * jump
-    e_in = self_e + cross_e
+    cross_mid = 2.0 * mid * jump
+    e_in = self_e + cross_mid
     rate_at = gain * ((e_left * gamma).sum(1) * inv + dark)
     # energy released per mode in the gap that ends at each arrival
     same = np.zeros(M, dtype=bool); same[1:] = seq[1:] == seq[:-1]
@@ -100,8 +120,8 @@ def analyse(tr, label, tag):
     lost[~same] = 0.0
     out_share = lost.sum(0) / max(lost.sum(), 1e-300)
     in_share = e_in.sum(0) / e_in.sum()
-    mean_j = jump.mean(0)
-    rms_j = np.sqrt(self_e.mean(0))
+    mean_j = jump[used].mean(0)
+    rms_j = np.sqrt(self_e[used].mean(0))
     out.update(rate=M / (n_seq * T), mean_inv_norm=float(inv.mean()), n_branch=float(stored.mean()),
                channel_energy_in_share=float(e_in[:, :R].sum() / e_in.sum()),
                memories=mem.tolist(), energy_out_share=out_share.tolist(),
@@ -128,6 +148,39 @@ def analyse(tr, label, tag):
     print(f"CENTRING {tag}: channel modes cross/self {ch[0]:.4g}, |mean jump|/rms {ch[1]:.4g};  "
           f"background modes cross/self {bg[0]:.4g}, |mean jump|/rms {bg[1]:.4g}   "
           f"(both near 0 when the jumps have mean zero given the past)")
+
+    if fac is not None:
+        # ---- A2: what the click itself does (M6h), before the jump
+        m2 = (mid * mid).sum(1)
+        st_click = gain * (np.log1p(m2) - np.log1p(l2))        # stored arrivals the click changes
+        a = np.abs(fac)
+        q = np.quantile(a, [0.1, 0.5, 0.9])
+        slow = mem >= SLOW_FROM
+        e_slow_l = e_left[:, slow].sum(1); e_slow_m = (mid[:, slow] ** 2).sum(1)
+        click = dict(flip_share=float((fac < 0).mean()), small_share=float((a < 0.5).mean()),
+                     near_one_share=float(((fac > 0.9) & (fac < 1.1)).mean()), large_share=float((a > 2.0).mean()),
+                     left_out_share=float(1.0 - used.mean()), abs_factor_quantiles=q.tolist(),
+                     mean_log_abs_factor=float(np.log(np.maximum(a, 1e-300)).mean()),
+                     n_branch_click=float(st_click.mean()), n_branch_jump=float((stored - st_click).mean()),
+                     slow_energy_before=float(e_slow_l.mean()), slow_energy_after=float(e_slow_m.mean()),
+                     channel_cross_after_click_over_self=float(cross_mid[:, :R].sum() / max(self_e[:, :R].sum(), 1e-300)),
+                     background_cross_after_click_over_self=float(cross_mid[:, R:].sum() / max(self_e[:, R:].sum(), 1e-300)))
+        out["click"] = click
+        print(f"A2 the click before the jump (factor f = beta_e / (beta_e + l_e.psi) on every mode)")
+        print(f"   |f| 10 / 50 / 90%: {q[0]:.3g} / {q[1]:.3g} / {q[2]:.3g};  mean log |f| {click['mean_log_abs_factor']:.3f}")
+        print(f"   share of arrivals with f < 0 (every mode changes sign) {click['flip_share']:.4f};  |f| < 0.5 "
+              f"{click['small_share']:.4f};  0.9 < f < 1.1 {click['near_one_share']:.4f};  |f| > 2 {click['large_share']:.4f};  "
+              f"|f| > {CLICK_OK:g} (left out of the jump statistics) {click['left_out_share']:.4f}")
+        print(f"   stored arrivals per arrival: click {click['n_branch_click']:+.4f}, jump {click['n_branch_jump']:+.4f}, "
+              f"together {stored.mean():+.4f};  energy of the slow modes before / after the click "
+              f"{fmt(click['slow_energy_before']).strip()} / {fmt(click['slow_energy_after']).strip()}")
+        print(f"   jump against the field after the click, cross / self: channel "
+              f"{click['channel_cross_after_click_over_self']:.4g}, background "
+              f"{click['background_cross_after_click_over_self']:.4g}   (need not be 0: the factor and the jump "
+              f"both depend on the type)")
+        print(f"CLICK {tag}: sign reversed at {click['flip_share']:.4f} of arrivals, median |f| {q[1]:.3g}, "
+              f"stored arrivals per arrival {click['n_branch_click']:+.4f} from the click and "
+              f"{click['n_branch_jump']:+.4f} from the jump")
 
     # ---- B: counts per second
     nT = int(T)
@@ -245,7 +298,8 @@ def real_trace(args):
     dec = model.decoder
     print(f"checkpoint {args.checkpoint}: background kicks "
           f"{'CENTRED (M6c)' if getattr(dec, 'bg_centre', False) else 'as built (M6, not centred)'}; "
-          f"channel jumps centred (M6)")
+          f"channel jumps centred (M6); type rates "
+          f"{'M3h (reference amplitude, dark counts beta_e^2)' if getattr(dec, 'reference', False) else 'M3 (dark counts d_e)'}")
     ds = test_loader.dataset
     starts = ds.starts.tolist()
     n_contig = 1
@@ -253,7 +307,9 @@ def real_trace(args):
         n_contig += 1
     W = min(args.real_windows, n_contig)
     nf = int(dec.n)
-    lefts, jumps, gaps, types = [], [], [], []
+    click = bool(getattr(dec, "backaction", False))
+    print(f"state after an arrival: {'M6h, the click (L_e + beta_e) Psi and then the jump' if click else 'the jump only'}")
+    lefts, jumps, gaps, types, facs = [], [], [], [], []
     carry = None
     with torch.no_grad():
         for w in range(W):
@@ -265,16 +321,29 @@ def real_trace(args):
                                                                old_states=old, gaps=dts)
             carry = right[:, -1]
             lf = left[0, :, -nf:]
-            lefts.append(lf.float().cpu()); jumps.append((right[0, 1:, -nf:] - lf).float().cpu())
-            gaps.append(dts[0].double().cpu()); types.append(marks[0].argmax(-1).cpu())
+            typ = marks[0].argmax(-1)
+            lefts.append(lf.float().cpu())
+            if click:
+                # f recomputed from the left limit as returned (the decoder's own precision
+                # inside the window is wider); untyped arrivals leave the field in place
+                fac = dec.click_factors(lf, typ)
+                fac = torch.where(marks[0].sum(-1) > 0, fac, torch.ones_like(fac))
+                facs.append(fac.double().cpu())
+                jumps.append((right[0, 1:, -nf:].to(fac.dtype) - fac.unsqueeze(-1) * lf.to(fac.dtype)).float().cpu())
+            else:
+                jumps.append((right[0, 1:, -nf:] - lf).float().cpu())
+            gaps.append(dts[0].double().cpu()); types.append(typ.cpu())
     t = torch.cat(gaps).cumsum(0).numpy()
     T = float(args.piece)
     seq = np.floor(t / T).astype(np.int64)
     full = seq < int(t[-1] // T)                      # whole pieces only
-    return dict(seq=seq[full], t=(t - seq * T)[full], type=torch.cat(types).numpy()[full],
-                left=torch.cat(lefts).numpy()[full], jump=torch.cat(jumps).numpy()[full],
-                memories=(1.0 / dec.omega).double().cpu().numpy(), channel_modes=int(dec.R),
-                gain=float(dec.gain()), dark=float(dec.dark().sum()), kappa=1.0, duration=T), W
+    out = dict(seq=seq[full], t=(t - seq * T)[full], type=torch.cat(types).numpy()[full],
+               left=torch.cat(lefts).numpy()[full], jump=torch.cat(jumps).numpy()[full],
+               memories=(1.0 / dec.omega).double().cpu().numpy(), channel_modes=int(dec.R),
+               gain=float(dec.gain()), dark=float(dec.dark().sum()), kappa=1.0, duration=T)
+    if click:
+        out["factor"] = torch.cat(facs).numpy()[full]
+    return out, W
 
 
 def main():

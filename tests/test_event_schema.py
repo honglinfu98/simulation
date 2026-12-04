@@ -717,7 +717,11 @@ def test_consumers_of_type_names():
     sign, moving = build_sign_vectors(idx, 68)
     s62, m62 = build_sign_vectors({str(i): n for i, n in enumerate(N62)}, 62)
     assert np.array_equal(sign[:62], s62) and np.array_equal(moving[:62], m62)
-    assert not moving[62:].any() and not sign[62:].any()
+    # out-of-K LO/CO do not move the quote; an out-of-K IS improves it by more
+    # than K ticks, so it is price-moving like every other IS type
+    assert not moving[62:66].any() and not sign[62:66].any()
+    assert moving[66:].all() and sign[66:].tolist() == [1.0, -1.0]
+    assert moving[42:62].all() and np.array_equal(np.abs(sign[42:62]), np.ones(20))
     signs = price_direction_signs(N68)
     assert torch.equal(signs[:62], price_direction_signs(N62))
     assert signs[62:].tolist() == [0.0, 0.0, 0.0, 0.0, 1.0, -1.0]

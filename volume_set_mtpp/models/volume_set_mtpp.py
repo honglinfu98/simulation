@@ -1078,6 +1078,10 @@ def create_volume_set_mtpp(
             type_signs=config.get('intf_type_signs', None),
             time_quantum=config.get('mimic2_time_quantum', 1e-6),
             bg_centre=bool(config.get('mimic2_bg_centre', False)),
+            reference=bool(config.get('mimic2_reference', False)),
+            # state after a click, M6h; a config written before the rule existed has no key
+            # and keeps the earlier arrival update
+            backaction=bool(config.get('mimic2_backaction', False)),
         )
     elif decoder_type == 'lgm':
         if LGMSetDecoder is None:

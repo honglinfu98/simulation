@@ -27,6 +27,12 @@
 #   COINS="btc"            coins of the centred retrain (default btc eth sol, BTC submitted first)
 #   TRACE_TASK=10          task of the uncentred run to trace (10, 11, 12 = seeds 1, 2, 3)
 #   SKIP_TRACE=1           only the retrain;  SKIP_RETRAIN=1  only the trace
+#   M2_REFERENCE=1         (added 2026-12-03) train with the reference amplitude in the type
+#                          rates (M3h, --mimic2-reference).  Default 0 = the run of 2026-11-30.
+#                          Use it with SKIP_TRACE=1 and a new EXP and LOGS, so that the folders
+#                          of the 2026-11-30 run are not written to.
+#   M2_BACKACTION=0        (with M2_REFERENCE=1) the jump only at an arrival.  Default 1 = the
+#                          state after a click of homodyne counting (M6h) before the jump.
 #   DRYRUN=1               print the qsub lines, submit nothing
 set -euo pipefail
 REPO="${REPO:-/SAN/medic/TFOW/reviewer_data/code/mimic2_centred}"
@@ -67,7 +73,7 @@ fi
 
 if [ "${SKIP_RETRAIN:-0}" != "1" ]; then
   COINS="$COINS" EXP="$EXP" LOGS="$LOGS" REPO="$REPO" FIRST_DAY="$FIRST_DAY" NDAYS="$NDAYS" M2_MEMORIES="$M2_MEMORIES" \
-    M2_BG_CENTRE=1 FIELD_TRACE=1 COMPARE="$BASE_EXP" JOBNAME=m2c HOLD_EXTRA="$TRID" DRYRUN="${DRYRUN:-0}" \
+    M2_BG_CENTRE=1 M2_REFERENCE="${M2_REFERENCE:-0}" M2_BACKACTION="${M2_BACKACTION:-1}" FIELD_TRACE=1 COMPARE="$BASE_EXP" JOBNAME="${JOBNAME:-m2c}" HOLD_EXTRA="$TRID" DRYRUN="${DRYRUN:-0}" \
     bash "$REPO/scripts/run_mimic2.sh"
 fi
 echo

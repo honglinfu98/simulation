@@ -529,11 +529,474 @@ def test_centred_rule_in_the_sampler():
         assert float(mean_over_rms.max()) > 0.2, mean_over_rms      # a common component: not centred
 
 
+def _reference_model(seed, double=True, **kw):
+    """Centred mimic2 with the reference amplitude (M3h), moved away from its
+    starting values so that Q is not orthogonal to the constant vector and the
+    reference amplitudes differ between types and in sign."""
+    model = make_model(seed=seed, double=double, mimic2_bg_centre=True, mimic2_reference=True, **kw)
+    dec = model.decoder
+    with torch.no_grad():
+        dec.frame_raw.add_(0.7 * torch.randn_like(dec.frame_raw))
+        dec.ref_raw.mul_(1.0 + 0.8 * torch.randn_like(dec.ref_raw))
+        dec.kick.bias.normal_(0.0, 0.3)
+        dec.amp_raw.add_(0.3 * torch.randn_like(dec.amp_raw))
+    return model
+
+
+def test_reference_amplitude():
+    """reference (M3h): rate_e = s [((l_e.psi)^2 + 2 beta_e l_e.psi) / (1 + |psi|^2) + beta_e^2]
+    with sum_e beta_e l_e = 0.  The condition holds by construction, the type
+    rates are non-negative and sum to the unchanged total rate M4 with
+    d = |beta|^2, so M7 is the integral of their sum; the rate is linear in the
+    field (a sign flip of psi moves the marks and leaves the total); the
+    two-pass scan equals a plain loop; every jump has mean zero under the new
+    mark distribution; compute_loss is the likelihood; all parameters train."""
+    from volume_set_mtpp.models.mimic2_decoder import DARK_FLOOR
+    fresh = make_model(seed=31, mimic2_bg_centre=True, mimic2_reference=True)
+    d0 = fresh.decoder
+    assert d0.reference and hasattr(d0, "ref_raw") and not hasattr(d0, "log_dark")
+    b0 = d0.reference_amplitudes()
+    start = math.sqrt(d0.init_scales["dark"] / K)                 # equal amplitudes, the starting dark rate
+    # (to float32 rounding: the parameters are created in single precision)
+    assert float((b0 - start).abs().max()) < 1e-6 * start
+    assert abs(float(d0.dark().sum()) - d0.init_scales["dark"]) < 1e-6 * d0.init_scales["dark"]
+
+    model = _reference_model(seed=31)
+    dec = model.decoder
+    L, beta, s = dec.analysers(), dec.reference_amplitudes(), float(dec.gain())
+    gamma = 2.0 * dec.omega
+    assert float(beta.min()) < 0.0 < float(beta.max())            # the test model has both signs
+    assert torch.allclose(L.t() @ L, torch.diag(gamma), rtol=1e-10, atol=1e-8 * float(gamma.max()))
+    assert float((L.t() @ beta).abs().max()) < 1e-12 * float(beta.norm()) * float(gamma.max().sqrt())   # the condition
+    g = torch.Generator().manual_seed(2)
+    psi = torch.randn(4000, dec.n, generator=g, dtype=torch.float64) * \
+        10.0 ** (4.0 * torch.rand(4000, 1, generator=g, dtype=torch.float64) - 3.0)
+    h = torch.cat([torch.zeros(4000, dec.recurrent_hidden_size, dtype=torch.float64), psi], dim=1)
+    x = psi @ L.t()
+    norm1 = 1.0 + (psi ** 2).sum(-1, keepdim=True)
+    formula = (x ** 2 + 2.0 * beta * x) / norm1 + beta ** 2       # the rule as written
+    rel = dec.field_type_rates(psi)
+    assert torch.allclose(rel, formula + DARK_FLOOR, rtol=1e-9, atol=1e-13)   # plus the numerical floor
+    assert float(rel.min()) > 0.0
+    lam = dec.ground_intensity(h)
+    assert torch.allclose(s * rel.sum(-1), lam, rtol=1e-9)        # M4 with d = |beta|^2
+    assert torch.allclose(torch.softmax(dec.mark_score(h), -1), s * rel / lam.unsqueeze(-1), rtol=1e-9)
+    assert torch.allclose(dec.dark(), beta ** 2 + DARK_FLOOR, rtol=1e-12, atol=0.0)
+    lo, hi = dec.rate_bounds()
+    assert abs(lo - s * float((beta ** 2).sum())) < 1e-6 * lo and float(lam.min()) >= lo * (1 - 1e-12) and float(lam.max()) < hi
+    # signed readout: psi -> -psi leaves the total and moves the type rates; M3 does not see the sign
+    assert torch.allclose(dec.field_rate(-psi), dec.field_rate(psi), rtol=1e-12)
+    flip = dec.field_type_rates(-psi)
+    assert float(((flip - rel).abs() / rel).max()) > 0.5
+    plain = make_model(seed=31, mimic2_bg_centre=True).decoder
+    assert torch.allclose(plain.field_type_rates(-psi), plain.field_type_rates(psi), rtol=1e-12)
+    # float32 parameters: the condition and the sum still hold to rounding of the wide type
+    m32 = _reference_model(seed=31, double=False)
+    d32 = m32.decoder
+    assert d32.ref_raw.dtype == torch.float32 and d32.reference_amplitudes().dtype == torch.float64
+    assert torch.allclose(float(d32.gain()) * d32.field_type_rates(psi).sum(-1), d32.field_rate(psi), rtol=1e-9)
+
+    marks, dt = random_stream(3, 48, seed=32)
+    B, N = dt.shape
+    n, R, H = dec.n, dec.R, dec.recurrent_hidden_size
+    with torch.no_grad():
+        right, left = states_of(model, marks, dt)
+        u_left = left[..., :H]
+        size = dec.kick(torch.sigmoid(dec.gate(u_left)) * torch.tanh(u_left)) * dec.beta
+        A, C = dec.amplitudes(), dec.bg_table
+        f = torch.zeros(B, n, dtype=dt.dtype)
+        worst_mean = 0.0
+        for i in range(N):
+            f = f * torch.exp(-dt[:, i:i + 1] * dec.omega)
+            xi = f @ L.t()
+            r_i = (xi ** 2 + 2.0 * beta * xi) / (1 + (f ** 2).sum(-1, keepdim=True)) + beta ** 2 + DARK_FLOOR
+            p = r_i / r_i.sum(-1, keepdim=True)
+            assert float((left[:, i, -n:] - f).abs().max()) < 1e-10 * (1.0 + float(f.abs().max()))
+            assert torch.allclose(torch.softmax(dec.mark_score(left[:, i]), -1), p, rtol=1e-8, atol=1e-12)
+            all_ch = A.unsqueeze(0) - (p @ A).unsqueeze(1)                                  # [B, K, R]
+            all_bg = (C.unsqueeze(0) - (p @ C).unsqueeze(1)) * size[:, i].unsqueeze(1)      # [B, K, P]
+            for jumps in (all_ch, all_bg):
+                worst_mean = max(worst_mean, float((p.unsqueeze(-1) * jumps).sum(1).abs().max()) / float(jumps.abs().max()))
+            typed = (marks[:, i].sum(-1, keepdim=True) > 0).double()
+            e = marks[:, i].argmax(-1)
+            f = f.clone()
+            f[:, :R] += (A[e] - p @ A) * typed
+            f[:, R:] += (C[e] - p @ C) * size[:, i] * typed
+            assert float((right[:, i + 1, -n:] - f).abs().max()) < 1e-10 * (1.0 + float(f.abs().max()))
+        assert worst_mean < 1e-12, worst_mean
+        # M7 against the integral of the SUM OF THE TYPE RATES along the decaying field
+        gaps = 10.0 ** torch.linspace(-6.5, 1.5, B * N, dtype=torch.float64).reshape(B, N)
+        closed = dec.closed_gap_compensators(right[:, :-1], gaps)
+        grid = torch.cat([torch.zeros(1, dtype=torch.float64), torch.logspace(-12, 0, 40001, dtype=torch.float64)])
+        worst = 0.0
+        for b in range(B):
+            for i in range(0, N, 5):
+                u = gaps[b, i] * grid
+                fld = dec.field_from_right(right[b:b + 1, i:i + 1], u.reshape(1, 1, -1))[0, 0]
+                tot = s * dec.field_type_rates(fld).sum(-1)
+                assert bool((tot[1:] <= tot[:-1] * (1 + 1e-9)).all())                       # thinning bound
+                num = float((0.5 * (tot[1:] + tot[:-1]) * (u[1:] - u[:-1])).sum())
+                worst = max(worst, abs(num - float(closed[b, i])) / float(closed[b, i]))
+        assert worst < 2e-6, worst
+        # the loss is the point-process likelihood with these type rates
+        m2, d2 = random_stream(4, 33, seed=33)
+        batch = {"input_times": d2[:, :32], "input_marks": m2[:, :32], "target_time": d2[:, 32], "target_marks": m2[:, 32]}
+        loss, _ = model.compute_loss(batch, torch.device("cpu"))
+        r2, l2 = states_of(model, m2, d2)
+        f2 = l2[..., -n:]
+        typed = m2.sum(-1) > 0
+        logp = torch.where(typed, torch.log(s * dec.field_type_rates(f2).gather(-1, m2.argmax(-1).unsqueeze(-1)).squeeze(-1)),
+                           torch.log(dec.field_rate(f2)))
+        ref = -(logp.sum(1) - dec.closed_gap_compensators(r2[:, :-1], d2).sum(1)).mean()
+        assert abs(float(loss) - float(ref)) < 1e-6 * abs(float(ref)), (float(loss), float(ref))
+    loss, _ = model.compute_loss(batch, torch.device("cpu"))
+    loss.backward()
+    for name in ("ref_raw", "frame_raw", "amp_raw", "bg_table", "log_gain"):
+        gr = getattr(dec, name).grad
+        assert gr is not None and bool(torch.isfinite(gr).all()) and float(gr.abs().max()) > 0, name
+    assert any(k.endswith("decoder.ref_raw") for k in model.state_dict()) and \
+        not any(k.endswith("decoder.log_dark") for k in model.state_dict())
+    # the option is off unless asked for: models and checkpoints made before it are unchanged
+    old = make_model(seed=13, mimic2_bg_centre=True).decoder
+    assert not old.reference and hasattr(old, "log_dark") and not hasattr(old, "ref_raw")
+    from volume_set_mtpp.training.train import build_parser
+    assert build_parser().parse_args(["--decoder-type", "mimic2"]).mimic2_reference is False
+    assert build_parser().parse_args(["--decoder-type", "mimic2", "--mimic2-reference"]).mimic2_reference is True
+
+
+def test_reference_amplitude_in_the_sampler():
+    """Rollouts of the model with the reference amplitude, scored by the
+    likelihood code: the per-gap compensators are Exp(1) (the total rate and
+    the thinning bound are those of M4), the drawn types follow the M3h mark
+    distribution, the energy balance is exact and the mean rate is the
+    reference's rate s |beta|^2 over 1 - n_branch."""
+    model = _reference_model(seed=41, memories=(1e-4, 1e-2, 1.0), rate=40.0)
+    dec = model.decoder
+    model.eval()
+    n, T = 24, 60.0
+    (marks, dts, cum), stats = _simulate(model, n, T, seed=3)
+    assert stats["sampler"] == "ogata-thinning-local-bound"
+    assert stats["max_rate_over_local_bound"] <= 1.0 + 1e-9
+    us, n_ev, stored_end, got, want = [], 0, 0.0, 0.0, 0.0
+    dec.reset_stats(); dec.collect_stats = True
+    s = float(dec.gain())
+    with torch.no_grad():
+        for i in range(n):
+            keep = cum[i] <= T
+            m = torch.as_tensor(marks[i][keep]).double().unsqueeze(0)
+            d = torch.as_tensor(dts[i][keep]).double().unsqueeze(0)
+            right, left = states_of(model, m, d)
+            us.append(dec.closed_gap_compensators(right[:, :-1], d)[0])
+            p = torch.softmax(dec.mark_score(left), -1)[0]
+            got += float(torch.log(p.gather(-1, m[0].argmax(-1).unsqueeze(-1))).sum())
+            want += float((p * torch.log(p)).sum())
+            stored_end += s * float(torch.log1p((right[0, -1, -dec.n:] ** 2).sum()))
+            n_ev += int(keep.sum())
+    dec.collect_stats = False
+    u = torch.cat(us).numpy()
+    assert n_ev > 10000, n_ev
+    assert abs(u.mean() - 1.0) < 0.03, u.mean()
+    srt = np.sort(u)
+    ks = np.abs(np.arange(1, len(srt) + 1) / len(srt) - (1 - np.exp(-srt))).max()
+    assert ks < 0.02, ks
+    assert abs(got - want) < 0.02 * abs(want), (got, want)
+    summ = dec.stats_summary()
+    assert summ["reference_amplitude"] is True
+    acc = dec._stats
+    released, added = s * float(acc["field_comp"]), s * float(acc["stored_added"])
+    assert abs(added - released - stored_end) < 1e-8 * added, (added, released, stored_end)
+    rate = n_ev / (n * T)
+    lo = dec.rate_bounds()[0]
+    assert abs(lo - s * float((dec.reference_amplitudes() ** 2).sum())) < 1e-6 * lo
+    pred = (lo - stored_end / (n * T)) / (1.0 - summ["n_branch"])
+    assert abs(pred - rate) / rate < 0.03, (pred, rate)
+    assert 0.0 < summ["n_branch"] < 1.0
+
+
+def _click_model(seed, double=True, **kw):
+    """Centred mimic2 with the reference amplitude and the click rule (M6h)."""
+    return _reference_model(seed, double=double, mimic2_backaction=True, **kw)
+
+
+def test_click_rule():
+    """backaction (M6h): the state after an arrival of type e is the one of
+    homodyne counting, Psi <- (L_e + beta_e) Psi with Psi = (1, psi) and
+    L_e = |0><l_e|, i.e. psi <- psi / (1 + l_e.psi / beta_e), and the centred
+    jump is added to it.  Checked: the factor against the operators; one step
+    of the trajectory rule (no-click decay, click rates, state after a click)
+    averages to the master equation of the emitter with the operators L_e,
+    which the rule without the click does not; the two-pass scan equals a
+    plain loop; a cut window equals the uncut one; untyped arrivals leave the
+    field in place; the jump still has mean zero under the mark distribution;
+    compute_loss is the likelihood; the floor at r = -1; the options."""
+    from volume_set_mtpp.models.mimic2_decoder import BACKACTION_FLOOR, DARK_FLOOR
+    model = _click_model(seed=51)
+    dec = model.decoder
+    assert dec.backaction and dec.reference
+    n, R, H, Lh = dec.n, dec.R, dec.recurrent_hidden_size, dec.num_layers
+    L, beta, s = dec.analysers(), dec.reference_amplitudes(), float(dec.gain())
+    g = torch.Generator().manual_seed(3)
+    M = 300
+    psi = torch.randn(M, n, generator=g, dtype=torch.float64) * \
+        10.0 ** (3.0 * torch.rand(M, 1, generator=g, dtype=torch.float64) - 2.5)
+    e = torch.randint(0, K, (M,), generator=g)
+    with torch.no_grad():
+        # the factor against the operators: (L_e + beta_e) Psi = (l_e.psi + beta_e, beta_e psi)
+        f = dec.click_factors(psi, e)
+        x = (psi * L[e]).sum(-1)
+        first = x + beta[e]
+        assert torch.allclose(f, 1.0 / (1.0 + x / beta[e]), rtol=1e-9)
+        assert torch.allclose(beta[e].unsqueeze(-1) * psi / first.unsqueeze(-1), f.unsqueeze(-1) * psi, rtol=1e-9, atol=0.0)
+
+        # one step of length h: p_noclick * P(decayed state) + h sum_e rate_e P(state after a click of e)
+        # = rho + h * Lindblad(rho) + O(h^2), single emitter (rates and compensator without the gain)
+        ops = torch.zeros(K, n + 1, n + 1, dtype=torch.float64)
+        ops[:, 0, 1:] = L
+        S = torch.einsum("eij,eik->jk", ops, ops)
+
+        def proj(v):
+            return torch.outer(v, v) / (v @ v)
+
+        def step_error(pk, h, click):
+            one = torch.ones(1, dtype=torch.float64)
+            rho = proj(torch.cat([one, pk]))
+            lind = torch.einsum("eij,jk,elk->il", ops, rho, ops) - 0.5 * (S @ rho + rho @ S)
+            ht = torch.tensor(h, dtype=torch.float64)
+            p_no = torch.exp(-dec.closed_gap_compensators(pk, ht) / s)
+            rel = dec.field_type_rates(pk) - DARK_FLOOR
+            fe = dec.click_factors(pk.expand(K, n), torch.arange(K)) if click else torch.ones(K, dtype=torch.float64)
+            V = torch.cat([torch.ones(K, 1, dtype=torch.float64), fe.unsqueeze(-1) * pk], dim=1)
+            jumped = torch.einsum("e,ei,ej->ij", rel / (V * V).sum(-1), V, V)
+            avg = p_no * proj(torch.cat([one, dec._decay_field(pk, ht)])) + h * jumped
+            return float((avg - rho - h * lind).abs().max()), h * float(lind.abs().max())
+
+        for pk in psi[:6] * 0.0 + torch.randn(6, n, generator=g, dtype=torch.float64) * 0.4:
+            e1, first_order = step_error(pk, 1e-9, True)
+            e2, _ = step_error(pk, 5e-10, True)
+            assert e1 < 2e-2 * first_order, (e1, first_order)             # only the O(h^2) term is left
+            assert e2 < 0.3 * e1, (e1, e2)                                # and it falls like h^2
+            old, _ = step_error(pk, 1e-9, False)                          # field left in place at a click
+            assert old > 20.0 * e1, (old, e1)
+
+    marks, dt = random_stream(3, 48, seed=52)
+    B, N = dt.shape
+    with torch.no_grad():
+        right, left = states_of(model, marks, dt)
+        u_left = left[..., :H]
+        size = dec.kick(torch.sigmoid(dec.gate(u_left)) * torch.tanh(u_left)) * dec.beta
+        A, C = dec.amplitudes(), dec.bg_table
+        fld = torch.zeros(B, n, dtype=dt.dtype)
+        worst_mean, moved = 0.0, 0.0
+        for i in range(N):
+            fld = fld * torch.exp(-dt[:, i:i + 1] * dec.omega)
+            xi = fld @ L.t()
+            r_i = (xi ** 2 + 2.0 * beta * xi) / (1 + (fld ** 2).sum(-1, keepdim=True)) + beta ** 2 + DARK_FLOOR
+            p = r_i / r_i.sum(-1, keepdim=True)
+            scale = 1.0 + float(fld.abs().max())
+            assert float((left[:, i, -n:] - fld).abs().max()) < 1e-9 * scale
+            assert torch.allclose(torch.softmax(dec.mark_score(left[:, i]), -1), p, rtol=1e-7, atol=1e-12)
+            typed = (marks[:, i].sum(-1, keepdim=True) > 0).double()
+            ei = marks[:, i].argmax(-1)
+            # the click: Psi <- (L_e + beta_e) Psi, scaled back to a first component of 1
+            first = xi.gather(1, ei.unsqueeze(1)) + beta[ei].unsqueeze(1)                   # [B, 1]
+            after = torch.where(typed > 0, beta[ei].unsqueeze(1) * fld / first, fld)
+            moved = max(moved, float((after - fld).abs().max()))
+            all_ch = A.unsqueeze(0) - (p @ A).unsqueeze(1)
+            all_bg = (C.unsqueeze(0) - (p @ C).unsqueeze(1)) * size[:, i].unsqueeze(1)
+            for jumps in (all_ch, all_bg):
+                worst_mean = max(worst_mean, float((p.unsqueeze(-1) * jumps).sum(1).abs().max()) / float(jumps.abs().max()))
+            fld = after.clone()
+            fld[:, :R] += (A[ei] - p @ A) * typed
+            fld[:, R:] += (C[ei] - p @ C) * size[:, i] * typed
+            assert float((right[:, i + 1, -n:] - fld).abs().max()) < 1e-9 * (1.0 + float(fld.abs().max()))
+        assert worst_mean < 1e-12, worst_mean
+        assert moved > 1e-3, moved                                        # the click does change the field here
+        untyped = marks.sum(-1) == 0
+        assert bool(untyped.any())
+        assert float((right[:, 1:, -n:] - left[..., -n:])[untyped].abs().max()) == 0.0
+        # carry: first 20 arrivals, then the rest from the packed state
+        scale = 1.0 + float(right[..., -n:].abs().max())
+        r1, _ = states_of(model, marks[:, :20], dt[:, :20])
+        for old in (r1[:, -1], torch.cat([r1[:, -1, :Lh * H], r1[:, -1, -n:]], dim=1)):
+            r2, l2 = states_of(model, marks[:, 20:], dt[:, 20:], old=old)
+            assert float((r2[:, 1:, -n:] - right[:, 21:, -n:]).abs().max()) < 1e-8 * scale
+            assert float((l2[..., -n:] - left[:, 20:, -n:]).abs().max()) < 1e-8 * scale
+        # the stored arrivals an arrival adds split into the click and the jump
+        dec.reset_stats(); dec.collect_stats = True
+        states_of(model, marks, dt)
+        dec.collect_stats = False
+        summ = dec.stats_summary()
+        assert summ["click_rule"] is True
+        assert abs(summ["n_branch_click"] + summ["n_branch_jump"] - summ["n_branch"]) < 1e-12 * (1.0 + abs(summ["n_branch"]))
+        want = s * float((torch.log1p((right[:, 1:, -n:] ** 2).sum(-1)) - torch.log1p((left[..., -n:] ** 2).sum(-1))).sum()) / (B * N)
+        assert abs(summ["n_branch"] - want) < 1e-9 * (1.0 + abs(want))
+        assert 0.0 <= summ["click_flip_share"] <= 1.0 and len(summ["click_energy_per_arrival"]) == n
+        # the loss is the point-process likelihood, with the states of the rule
+        m2, d2 = random_stream(4, 33, seed=53)
+        batch = {"input_times": d2[:, :32], "input_marks": m2[:, :32], "target_time": d2[:, 32], "target_marks": m2[:, 32]}
+        loss, _ = model.compute_loss(batch, torch.device("cpu"))
+        r2, l2 = states_of(model, m2, d2)
+        f2 = l2[..., -n:]
+        typed = m2.sum(-1) > 0
+        logp = torch.where(typed, torch.log(s * dec.field_type_rates(f2).gather(-1, m2.argmax(-1).unsqueeze(-1)).squeeze(-1)),
+                           torch.log(dec.field_rate(f2)))
+        ref = -(logp.sum(1) - dec.closed_gap_compensators(r2[:, :-1], d2).sum(1)).mean()
+        assert abs(float(loss) - float(ref)) < 1e-6 * abs(float(ref)), (float(loss), float(ref))
+        # the floor: at r = -1 the factor is finite and has the size 1 / BACKACTION_FLOOR
+        b = torch.tensor([0.02, -0.02, 0.0], dtype=torch.float64)
+        ff = dec._click_factor(-b, b)
+        assert bool(torch.isfinite(ff).all()) and abs(float(ff[0].abs()) * BACKACTION_FLOOR - 1.0) < 1e-6 and float(ff[2]) == 0.0
+    loss, _ = model.compute_loss(batch, torch.device("cpu"))
+    loss.backward()
+    for name in ("ref_raw", "frame_raw", "amp_raw", "bg_table", "log_gain"):
+        gr = getattr(dec, name).grad
+        assert gr is not None and bool(torch.isfinite(gr).all()) and float(gr.abs().max()) > 0, name
+    # options: the rule needs the reference; a config without the key keeps the earlier update;
+    # train.py switches the rule on with --mimic2-reference unless --mimic2-no-backaction is given
+    assert not _reference_model(seed=51).decoder.backaction
+    try:
+        make_model(seed=51, mimic2_bg_centre=True, mimic2_backaction=True)
+        raise AssertionError("backaction without the reference amplitude was accepted")
+    except ValueError:
+        pass
+    from volume_set_mtpp.training.train import build_parser
+    a = build_parser().parse_args(["--decoder-type", "mimic2", "--mimic2-reference"])
+    assert a.mimic2_reference is True and a.mimic2_no_backaction is False
+    assert build_parser().parse_args(["--decoder-type", "mimic2", "--mimic2-reference",
+                                      "--mimic2-no-backaction"]).mimic2_no_backaction is True
+    # same parameters with and without the rule: the first left limit agrees, later ones do not
+    plain = _reference_model(seed=51)
+    with torch.no_grad():
+        _, lp = states_of(plain, marks, dt)
+    assert torch.equal(lp[:, 0], left[:, 0]) and not torch.allclose(lp[:, 5:, -n:], left[:, 5:, -n:])
+
+
+def test_click_rule_in_the_sampler():
+    """Rollouts of the model with the click rule, scored by the likelihood
+    code: the per-gap compensators are Exp(1), the drawn types follow the mark
+    distribution, the energy balance is exact, the mean rate is the
+    reference's rate over 1 - n_branch, and the field trace holds the factor
+    of each click with the jump that followed it (right = f left + jump)."""
+    from volume_set_mtpp.evaluation import stylized_facts as sf
+    model = _click_model(seed=41, memories=(1e-4, 1e-2, 1.0), rate=40.0)
+    dec = model.decoder
+    model.eval()
+    n, T = 24, 60.0
+    sf.FIELD_TRACE = {}
+    try:
+        (marks, dts, cum), stats = _simulate(model, n, T, seed=3)
+        tr = dict(sf.FIELD_TRACE)
+    finally:
+        sf.FIELD_TRACE = None
+    assert stats["sampler"] == "ogata-thinning-local-bound"
+    assert stats["max_rate_over_local_bound"] <= 1.0 + 1e-9
+    us, n_ev, stored_end, got, want = [], 0, 0.0, 0.0, 0.0
+    dec.reset_stats(); dec.collect_stats = True
+    s = float(dec.gain())
+    with torch.no_grad():
+        for i in range(n):
+            keep = cum[i] <= T
+            m = torch.as_tensor(marks[i][keep]).double().unsqueeze(0)
+            d = torch.as_tensor(dts[i][keep]).double().unsqueeze(0)
+            right, left = states_of(model, m, d)
+            us.append(dec.closed_gap_compensators(right[:, :-1], d)[0])
+            p = torch.softmax(dec.mark_score(left), -1)[0]
+            got += float(torch.log(p.gather(-1, m[0].argmax(-1).unsqueeze(-1))).sum())
+            want += float((p * torch.log(p)).sum())
+            stored_end += s * float(torch.log1p((right[0, -1, -dec.n:] ** 2).sum()))
+            n_ev += int(keep.sum())
+    dec.collect_stats = False
+    u = torch.cat(us).numpy()
+    assert n_ev > 5000, n_ev
+    assert abs(u.mean() - 1.0) < 0.03, u.mean()
+    srt = np.sort(u)
+    ks = np.abs(np.arange(1, len(srt) + 1) / len(srt) - (1 - np.exp(-srt))).max()
+    assert ks < 0.03, ks
+    assert abs(got - want) < 0.03 * abs(want), (got, want)
+    summ = dec.stats_summary()
+    assert summ["click_rule"] is True and summ["reference_amplitude"] is True
+    acc = dec._stats
+    released, added = s * float(acc["field_comp"]), s * float(acc["stored_added"])
+    assert abs(added - released - stored_end) < 1e-8 * (abs(added) + released), (added, released, stored_end)
+    rate = n_ev / (n * T)
+    lo = dec.rate_bounds()[0]
+    assert summ["n_branch"] < 1.0
+    pred = (lo - stored_end / (n * T)) / (1.0 - summ["n_branch"])
+    assert abs(pred - rate) / rate < 0.03, (pred, rate)
+    assert abs(summ["n_branch_click"] + summ["n_branch_jump"] - summ["n_branch"]) < 1e-9
+    # the trace: factor of each click, and the jump that followed it is the centred one
+    fac = torch.from_numpy(tr["factor"]).double()
+    left, jump, e = (torch.from_numpy(tr["left"]).double(), torch.from_numpy(tr["jump"]).double(),
+                     torch.from_numpy(tr["type"]).long())
+    assert fac.shape == (stats["arrivals"],) and left.shape == jump.shape == (stats["arrivals"], dec.n)
+    with torch.no_grad():
+        assert torch.allclose(fac, dec.click_factors(left, e), rtol=1e-3, atol=1e-6)      # left is stored in float32
+        rel = dec.field_type_rates(left)
+        p = rel / rel.sum(-1, keepdim=True)
+        A = dec.amplitudes().double()
+        wantj = A[e] - p @ A
+        ok = fac.abs() <= 10.0
+        assert float(ok.double().mean()) > 0.5
+        assert float((jump[ok][:, :dec.R] - wantj[ok]).abs().max()) < 2e-3 * float(wantj.abs().max())
+    assert bool((fac != 1.0).any())
+
+
+def test_mimic3_name():
+    """train.py: --decoder-type mimic3 is the mimic2 decoder with centred jumps
+    (M6c), the reference amplitude (M3h) and the click (M6h).  The configuration
+    keeps decoder_type mimic2, so a checkpoint loads through the same factory,
+    and the decoder built from it has the three options on."""
+    from volume_set_mtpp.training.train import build_parser, resolve_decoder_defaults
+
+    def parse(*argv):
+        a = build_parser().parse_args(list(argv))
+        filled = resolve_decoder_defaults(a)
+        resolve_decoder_defaults(a)                   # a second call changes nothing
+        click = bool(a.mimic2_reference) and not bool(a.mimic2_no_backaction)      # as train.py writes mimic2_backaction
+        return a, filled, click
+
+    a, filled, click = parse("--decoder-type", "mimic3")
+    assert (a.decoder_type, a.model_name) == ("mimic2", "mimic3")
+    assert a.mimic2_bg_centre and a.mimic2_reference and click
+    assert (a.compensator, a.count_untyped) == ("closed", True) and set(filled) >= {"compensator", "count_untyped"}
+    # the same three options spelled out are the same model, under the same name
+    b, _, click_b = parse("--decoder-type", "mimic2", "--mimic2-bg-centre", "--mimic2-reference")
+    assert (b.decoder_type, b.model_name, click_b) == ("mimic2", "mimic3", True)
+    # one option off: not mimic3
+    for argv in (("--decoder-type", "mimic2"),
+                 ("--decoder-type", "mimic2", "--mimic2-bg-centre"),
+                 ("--decoder-type", "mimic2", "--mimic2-reference"),
+                 ("--decoder-type", "mimic2", "--mimic2-bg-centre", "--mimic2-reference", "--mimic2-no-backaction")):
+        c, _, _ = parse(*argv)
+        assert (c.decoder_type, c.model_name) == ("mimic2", "mimic2"), argv
+    assert parse("--decoder-type", "ss2p2i")[0].model_name == "ss2p2i"
+    try:
+        parse("--decoder-type", "mimic3", "--mimic2-no-backaction")
+        raise AssertionError("mimic3 without the click was accepted")
+    except SystemExit:
+        pass
+    # the decoder that the factory builds from the configuration of mimic3
+    model = make_model(seed=3, decoder_type=a.decoder_type, model_name=a.model_name,
+                       mimic2_bg_centre=bool(a.mimic2_bg_centre), mimic2_reference=bool(a.mimic2_reference),
+                       mimic2_backaction=click)
+    dec = model.decoder
+    assert dec.bg_centre and dec.reference and dec.backaction
+    marks, dt = random_stream(2, 49, seed=5)
+    batch = {"input_times": dt[:, :48], "input_marks": marks[:, :48],
+             "target_time": dt[:, 48], "target_marks": marks[:, 48]}
+    with torch.no_grad():
+        f = dec.click_factors(torch.randn(7, dec.n, dtype=torch.float64), torch.randint(0, K, (7,)))
+        loss, _ = model.compute_loss(batch, torch.device("cpu"))
+    assert f.shape == (7,) and bool(torch.isfinite(f).all()) and bool((f != 1.0).any())
+    assert bool(torch.isfinite(loss))
+
+
 TESTS = [test_rate_law, test_closed_compensator, test_scan_matches_loop_and_carry, test_left_limits,
          test_loss_is_the_point_process_likelihood, test_gradients, test_gaps_need_their_own_precision,
          test_sampler_matches_likelihood, test_ogata_thinning_matches_inversion, test_sampler_scale_and_groups,
          test_streaming_evaluator_closed_form, test_train_defaults, test_centred_background,
-         test_centred_rule_in_the_sampler]
+         test_centred_rule_in_the_sampler, test_reference_amplitude, test_reference_amplitude_in_the_sampler,
+         test_click_rule, test_click_rule_in_the_sampler, test_mimic3_name]
 
 if __name__ == "__main__":
     for t in TESTS:

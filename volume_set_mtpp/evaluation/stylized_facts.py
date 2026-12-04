@@ -7,16 +7,19 @@ adapted to event-stream data:
 
 The checkpoints model event TYPES and TIMES (no volume head), so price returns
 are proxied by signed order flow of price-moving events per time bucket:
-  r_t = #(MO_a + IS_b_L1) - #(MO_b + IS_a_L1)  in bucket t
+  r_t = #(MO_a + IS_b_*) - #(MO_b + IS_a_*)  in bucket t
 (side convention: _b/_a = bid/ask book side; MO_a consumes the ask = buy
-aggressor, IS_b_L1 improves the best bid).  Activity (volume proxy) = events
-per bucket.  Facts 1-4, 6-9, 11 use r_t; facts 5, 10 use the activity series.
+aggressor; IS_b_Lk is an order k ticks inside the spread on the bid side, so
+EVERY inside-spread type sets a new best quote, the out-of-K ones included).
+Activity (volume proxy) = ARRIVALS per bucket, one per row of the stream
+whatever the number of types the row carries.  Facts 1-4, 6-9, 11 use r_t;
+facts 5, 10 use the activity series.
 
   F1  absence of linear autocorrelation of returns
   F2  heavy tails (excess kurtosis + Hill tail index)
   F3  gain/loss asymmetry (skewness)
   F4  aggregational Gaussianity (kurtosis vs aggregation scale)
-  F5  intermittency (Fano factor of event counts across scales)
+  F5  intermittency (Fano factor of arrival counts across scales)
   F6  volatility clustering (ACF of |r| > 0)
   F7  conditional heavy tails (kurtosis of vol-rescaled returns still > 0)
   F8  slow decay of ACF|r| (power-law exponent)
@@ -24,12 +27,23 @@ per bucket.  Facts 1-4, 6-9, 11 use r_t; facts 5, 10 use the activity series.
   F10 volume/volatility correlation (corr(activity_t, |r_t|))
   F11 asymmetry in time scales (coarse vol predicts fine vol, not vice versa)
 
+Like for like.  With --rollout-duration > 0 every fact is computed INSIDE
+sequences of that duration: the rollout sequences on the simulated side, the
+consecutive pieces of the same duration of the real stream on the real side.
+A level (rate, variance) that differs from one sequence to the next therefore
+does not count as clustering, correlation or a heavy tail, and no lag, window
+or aggregation block crosses a sequence boundary (see all_facts).  The pooled
+numbers of the older reports are kept beside them (facts_*_pooled).  When the
+rollout carries one type per arrival, the real arrivals are reduced to their
+scored type (the first in vocabulary order) before r_t is formed.
+
 Real stream reconstruction: the loader windows step by `stride`, so the first
 `stride` events of consecutive windows tile the original stream contiguously.
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import math
 from pathlib import Path
@@ -58,9 +72,13 @@ from .world_model_diagnostics import (
 def build_sign_vectors(idx_to_event: Dict[str, str], k: int) -> Tuple[np.ndarray, np.ndarray]:
     """Return (price_sign[k], is_price_moving[k]) from event-type names.
 
-    Price-moving events: market orders (MO_*) and best-level in-spread
-    insertions (IS_*_L1).  Sign: +1 for upward pressure (buy aggressor MO_a,
-    bid improvement IS_b_L1), -1 for downward.
+    Price-moving events: market orders (MO_*) and inside-spread orders (IS_*)
+    of every level.  The level of an IS is the number of ticks by which it
+    improves the previous best quote of its side (IS_*_OUT: more than K
+    ticks), so every IS type sets a new best quote; none is a "deeper level".
+    Sign: +1 for upward pressure (buy aggressor MO_a, bid improvement IS_b_*),
+    -1 for downward.  Each counts once, whatever the size of the move.  These
+    are the signs of models.ss2p2i_decoder.price_direction_signs.
     """
     sign = np.zeros(k)
     moving = np.zeros(k, dtype=bool)
@@ -70,11 +88,10 @@ def build_sign_vectors(idx_to_event: Dict[str, str], k: int) -> Tuple[np.ndarray
         if len(parts) < 2:
             continue
         kind, side = parts[0], parts[1]
-        level = parts[2] if len(parts) > 2 else "L1"
         if kind == "MO":
             moving[i] = True
             sign[i] = +1.0 if side == "a" else -1.0
-        elif kind == "IS" and level == "L1":
+        elif kind == "IS":
             moving[i] = True
             sign[i] = +1.0 if side == "b" else -1.0
     return sign, moving
@@ -102,7 +119,45 @@ def real_stream(loader, stride: int, max_windows: int) -> Tuple[np.ndarray, np.n
     return marks, dt
 
 
-ROLLOUT_HARD_CAP = 40000  # absolute step cap for duration-based rollouts
+def scored_types(marks: np.ndarray) -> np.ndarray:
+    """One type per arrival: the first active type of each row in vocabulary
+    order, which is the type the mark term of a one-type model scores and the
+    only one its rollouts can emit.  Rows without a type stay empty."""
+    out = np.zeros_like(marks, dtype=bool)
+    typed = marks.any(axis=1)
+    out[np.nonzero(typed)[0], marks.argmax(axis=1)[typed]] = True
+    return out
+
+
+def cut_segment(marks: np.ndarray, dt: np.ndarray, t: np.ndarray, t0: float,
+                duration: float) -> Tuple[np.ndarray, np.ndarray]:
+    """The arrivals of [t0, t0 + duration) of a stream whose arrival times are
+    t = cumsum(dt), as (marks, dt) with the clock re-zeroed at t0: the first
+    gap is the time from t0 to the first arrival, not the gap to the arrival
+    before the segment (which would shift every arrival of the segment later
+    and push its last ones past `duration`)."""
+    i0 = int(np.searchsorted(t, t0, side="left"))
+    i1 = int(np.searchsorted(t, t0 + duration, side="left"))
+    d = np.array(dt[i0:i1], dtype=float)
+    if len(d):
+        d[0] = float(t[i0]) - float(t0)
+    return marks[i0:i1], d
+
+
+ROLLOUT_HARD_CAP = 40000  # absolute step cap for duration-based rollouts (grid inversion, capped thinning)
+
+
+def _report_step_cap(cum_time: torch.Tensor, duration: float, max_steps: int) -> None:
+    """Say so when the step cap ended a fixed-duration rollout before every
+    sequence reached the duration.  The rate and the buckets of such a
+    sequence are then taken over the time it did cover (_observed_span)."""
+    if duration <= 0:
+        return
+    short = int((cum_time < duration).sum().item())
+    if short:
+        print(f"ROLLOUT_STEP_CAP {short} of {cum_time.numel()} sequences stopped after {max_steps} steps "
+              f"before {duration:.0f} s (shortest reached {float(cum_time.min()):.1f} s); they are scored "
+              f"over the time they cover", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -263,6 +318,15 @@ def simulate_stream(model, batch, device, steps: int, n_seq: int, horizon: float
                 pa, pm = model._potential_step(pa, pm, last_dt)
                 pf = torch.stack([pa, pm], dim=-1).unsqueeze(1)
             grid, lam, big_lambda, _, _ = _survival_quadrature(model, states, timestamps, horizon, n_grid, state_feats=sf, pot_feats=pf)
+            # The quadrature grid starts at grid[0] = 1e-4 s with Lambda = 0 there.
+            # Add the stretch [0, grid[0]] (trapezoid with the rate at elapsed time
+            # 0); without it no gap could be shorter than grid[0] and the hazard of
+            # that stretch was lost (mean gap 20% too long at 2000 ev/s).
+            lam0 = _distribution_at_dts(model, states, timestamps, torch.zeros(n, 1, device=device),
+                                        state_feats=sf, pot_feats=pf)["total_intensity"].squeeze(-1).clamp_min(1e-8)
+            head = 0.5 * (lam0 + lam[:, :1]) * grid[0]                       # [n, 1]
+            big_lambda = torch.cat([torch.zeros_like(head), big_lambda + head], dim=1)
+            grid = torch.cat([grid.new_zeros(1), grid])
             u = -torch.log(torch.rand(n, device=device).clamp_min(1e-12))
             idx = torch.searchsorted(big_lambda.contiguous(), u.unsqueeze(1)).squeeze(1).clamp(1, big_lambda.shape[1] - 1)
             lo, hi = idx - 1, idx
@@ -323,13 +387,14 @@ def simulate_stream(model, batch, device, steps: int, n_seq: int, horizon: float
             cum_time = cum_time + new_dt
             if duration > 0 and bool((cum_time >= duration).all().item()):
                 break
+    _report_step_cap(cum_time, duration, max_steps)
     dt_arr = np.stack(rec_dt, axis=1)
     return np.stack(rec_marks, axis=1), dt_arr, np.cumsum(dt_arr, axis=1)
 
 
 def simulate_stream_thinning(model, batch, device, steps: int, n_seq: int, seed: int,
                              duration: float = 0.0, over_sample: float = 1.0,
-                             max_inner: int = 200,
+                             max_inner: int = 1_000_000,
                              carried: bool = False) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Closed-loop rollout via Ogata's thinning with SS2P2's EXACT closed-form bound.
 
@@ -349,6 +414,14 @@ def simulate_stream_thinning(model, batch, device, steps: int, n_seq: int, seed:
       mark ~ p*(k | tau) = item_probability     # rate-neutral head (lambda_k = lambda*p*)
     Exact in continuous time (no grid as in the inversion sampler).
 
+    Proposals of a gap are drawn until one is accepted.  `max_inner` is a
+    guard against a rate that never accepts (a floor of zero): reaching it
+    raises, it does not accept the last proposal (the earlier version accepted
+    the 200th, which cut every quiet gap at 200 / lambda*).  A rate above
+    lambda* also raises instead of being clipped to it.  In fixed-duration
+    mode the rollout still ends at ROLLOUT_HARD_CAP steps, with a
+    ROLLOUT_STEP_CAP line; simulate_stream_thinning_exact has no step cap.
+
     Returns (marks [n,S,K] bool, dt [n,S], cum_time [n,S]).
     """
     if not hasattr(model.decoder, "rate_bounds"):
@@ -366,6 +439,7 @@ def simulate_stream_thinning(model, batch, device, steps: int, n_seq: int, seed:
     max_steps = steps if duration <= 0 else ROLLOUT_HARD_CAP
     cum_time = torch.zeros(n, device=device)
     n_prop = n_acc = 0
+    max_ratio = 0.0
     with torch.no_grad():
         if carried:
             carry, qstates = _carry_init(model.decoder, marks, torch.cumsum(dts, dim=1))
@@ -379,23 +453,28 @@ def simulate_stream_thinning(model, batch, device, steps: int, n_seq: int, seed:
             t_cand = torch.zeros(n, device=device)
             dt_out = torch.zeros(n, device=device)
             accepted = torch.zeros(n, dtype=torch.bool, device=device)
-            for _i in range(max_inner):
+            n_inner = 0
+            while True:
                 active = ~accepted
                 if not bool(active.any()):
                     break
+                if n_inner >= max_inner:
+                    raise RuntimeError(f"thinning: no proposal accepted after {max_inner} proposals in one gap "
+                                       f"(lam_star {lam_star:.4g}); the rate has no positive floor here")
+                n_inner += 1
                 # advance the candidate time of still-unaccepted sequences by Exp(lambda*)
                 e = -torch.log(torch.rand(n, device=device).clamp_min(1e-12)) / lam_star
                 t_cand = torch.where(active, t_cand + e, t_cand)
                 lam = _distribution_at_dts(model, states, timestamps,
                                            t_cand.unsqueeze(1))["total_intensity"].squeeze(-1).squeeze(-1)
                 u = torch.rand(n, device=device)
-                ratio = (lam / lam_star).clamp(max=1.0)         # <=1 by the bound (else over_sample fixes it)
+                ratio = lam / lam_star                          # <= 1 by the bound (else raise --over-sample-rate)
+                max_ratio = max(max_ratio, float(ratio[active].max()))
                 newly = active & (u <= ratio)
                 dt_out = torch.where(newly, t_cand, dt_out)
                 accepted = accepted | newly
                 n_prop += int(active.sum().item()); n_acc += int(newly.sum().item())
-            # rare fallback: sequences not accepted within max_inner keep their last candidate
-            dt_out = torch.where(accepted, dt_out, t_cand).clamp(min=1e-6)
+            dt_out = dt_out.clamp(min=1e-6)
             # draw the mark at the accepted time from the rate-neutral head
             probs = _distribution_at_dts(model, states, timestamps,
                                          dt_out.unsqueeze(1))["item_probability"].squeeze(1).float()
@@ -410,8 +489,12 @@ def simulate_stream_thinning(model, batch, device, steps: int, n_seq: int, seed:
             cum_time = cum_time + dt_out
             if duration > 0 and bool((cum_time >= duration).all().item()):
                 break
-    print("THINNING lam_star=%.4f (ell_+=%.4f x over_sample=%.2f)  mean_accept_rate=%.4f"
-          % (lam_star, float(ell_plus), float(over_sample), n_acc / max(n_prop, 1)), flush=True)
+    if max_ratio > 1.0 + 1e-4:
+        raise RuntimeError(f"rate exceeded the thinning ceiling (max lambda/lam_star = {max_ratio:.6f}); "
+                           "the dominating rate is not valid for this decoder (raise --over-sample-rate)")
+    _report_step_cap(cum_time, duration, max_steps)
+    print("THINNING lam_star=%.4f (ell_+=%.4f x over_sample=%.2f)  mean_accept_rate=%.4f  max_rate_over_ceiling=%.6f"
+          % (lam_star, float(ell_plus), float(over_sample), n_acc / max(n_prop, 1), max_ratio), flush=True)
     dt_arr = np.stack(rec_dt, axis=1)
     return np.stack(rec_marks, axis=1), dt_arr, np.cumsum(dt_arr, axis=1)
 
@@ -498,7 +581,7 @@ def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration
         ar = torch.arange(n, device=device)
         ev_seq, ev_dt, ev_k = [], [], []
         trace = FIELD_TRACE is not None
-        ev_left, ev_jump = [], []
+        ev_left, ev_jump, ev_fac = [], [], []
         iters = n_prop = n_acc = rounds = 0
         max_rate = max_ratio = 0.0
         stored = torch.zeros(n, device=device, dtype=f64)   # stored arrivals added by recorded arrivals
@@ -568,7 +651,16 @@ def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration
                     ev_k.append(idx[sel].cpu())
                     if trace:
                         ev_left.append(left[sel].float().cpu())
-                        ev_jump.append((packed_new[sel, -nf:].to(f64) - left[sel]).float().cpu())
+                        if getattr(dec, "backaction", False):
+                            # M6h: right = f * left + jump.  f is recomputed here from this loop's
+                            # left limit; the decoder used its own (carried in its dtype), so the
+                            # jump stored for an arrival with a large |f| is not reliable and the
+                            # trace report leaves those arrivals out of its jump statistics.
+                            fac = dec.click_factors(left[sel], idx[sel])
+                            ev_fac.append(fac.double().cpu())
+                            ev_jump.append((packed_new[sel, -nf:].to(f64) - fac.unsqueeze(-1) * left[sel]).float().cpu())
+                        else:
+                            ev_jump.append((packed_new[sel, -nf:].to(f64) - left[sel]).float().cpu())
             tau0 = tau_next
             done = done | (cum + tau0 >= horizon) | (n_events >= EXACT_EVENT_CAP)
             if method == "thinning" and iters % 50 == 0:   # about one expected acceptance per round
@@ -580,7 +672,7 @@ def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration
     t_all = torch.cat(ev_dt).numpy() if ev_dt else np.zeros(0)  # arrival times in the measured window
     k_all = torch.cat(ev_k).numpy() if ev_k else np.zeros(0, dtype=np.int64)
     counts = np.bincount(seq_all, minlength=n)
-    S = int(max(counts.max(), 1))
+    S = int(counts.max()) + 1                                  # one padding column at least in every row
     marks = np.zeros((n, S, K), dtype=bool)
     t_arr = np.full((n, S), np.nan)
     order = np.argsort(seq_all, kind="stable")                 # keeps time order within a sequence
@@ -599,6 +691,9 @@ def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration
             memories=(1.0 / dec.omega).double().cpu().numpy(), channel_modes=int(dec.R),
             gain=float(dec.gain()), dark=float(dec.dark().sum()), kappa=kappa,
             duration=float(duration), burn_in=float(burn_in), n_seq=int(n), groups=int(groups))
+        if getattr(dec, "backaction", False):
+            # factor of the click at each arrival (M6h); `jump` is then right - factor * left
+            FIELD_TRACE["factor"] = torch.cat(ev_fac).numpy() if ev_fac else np.zeros(0)
 
     def rows_stats(lo: int, hi: int) -> Dict[str, object]:
         """Statistics of the sequences lo .. hi - 1."""
@@ -619,7 +714,9 @@ def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration
              "accept_rate": 1.0 if method == "inversion" else n_acc / max(n_prop, 1),
              "iterations": iters, "final_chunk": 1 if method == "inversion" else chunk,
              "max_rate_over_ceiling": max_rate / (kappa * float(ell_plus)), "max_rate": max_rate,
-             "dark_rate": kappa * float(floor), "burn_in": float(burn_in)}
+             "dark_rate": kappa * float(floor), "burn_in": float(burn_in),
+             # sequences ended by EXACT_EVENT_CAP, not by the horizon (their rate is then a lower bound)
+             "sequences_at_event_cap": int((n_events >= EXACT_EVENT_CAP).sum())}
     if method == "thinning":
         stats.update({"max_rate_over_local_bound": max_ratio, "proposals_per_arrival": n_prop / max(n_acc, 1),
                       "thinning_rounds_per_step": rounds / max(iters, 1)})
@@ -671,6 +768,9 @@ def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int,
     carried state.  Returns (marks [n, S, K] bool, dt [n, S], cum [n, S]);
     rows are padded past each sequence's last arrival with a gap larger than
     the duration, so `cum <= duration` selects exactly the real arrivals.
+    Every row has at least one padding column, so its last `cum` is beyond
+    the duration: the whole duration was observed, however early the row's
+    last arrival came (_observed_span reads this).
     """
     dec = model.decoder
     if not hasattr(dec, "rate_bounds"):
@@ -774,7 +874,7 @@ def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int,
     t_all = torch.cat(ev_dt).numpy() if ev_dt else np.zeros(0)  # arrival times in the measured window
     k_all = torch.cat(ev_k).numpy() if ev_k else np.zeros(0, dtype=np.int64)
     counts = np.bincount(seq_all, minlength=n)
-    S = int(max(counts.max(), 1))
+    S = int(counts.max()) + 1                                  # one padding column at least in every row
     marks = np.zeros((n, S, K), dtype=bool)
     t_arr = np.full((n, S), np.nan)
     order = np.argsort(seq_all, kind="stable")                 # keeps time order within a sequence
@@ -805,7 +905,9 @@ def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int,
 
     stats = {"sampler": "thinning-exact", "lam_star": lam_star, "ceiling": float(ell_plus),
              "accept_rate": n_acc / max(n_prop, 1), "iterations": iters, "final_chunk": chunk,
-             "max_rate_over_ceiling": max_ratio, "burn_in": float(burn_in)}
+             "max_rate_over_ceiling": max_ratio, "burn_in": float(burn_in),
+             # sequences ended by EXACT_EVENT_CAP, not by the horizon (their rate is then a lower bound)
+             "sequences_at_event_cap": int((n_events >= EXACT_EVENT_CAP).sum())}
     stats.update(rows_stats(0, n))
     LAST_THINNING_STATS.clear(); LAST_THINNING_STATS.update(stats)
     print("THINNING_EXACT " + json.dumps(stats), flush=True)
@@ -827,11 +929,29 @@ def simulate_stream_thinning_exact(model, batch, device, steps: int, n_seq: int,
 # certificate survives calibration -- unique to the bounded factorized head).
 # ---------------------------------------------------------------------------
 
+def _observed_span(cum_i: np.ndarray, duration: float) -> float:
+    """Seconds of one fixed-duration sequence that were observed.  It is the
+    duration itself whenever the sampler carried the sequence to it (its last
+    cumulative time is then at or beyond the duration: an arrival past it, or
+    the padding of the exact samplers), however early the last arrival inside
+    the window came.  Only a sequence that a step cap stopped early was
+    observed for less: up to its last arrival."""
+    if len(cum_i) == 0 or float(cum_i[-1]) >= duration:
+        return float(duration)
+    return float(cum_i[-1])
+
+
 def _measured_rate(marks, dt, cum, duration: float) -> float:
+    """Arrivals per second of a rollout.  Fixed-duration mode: the arrivals
+    up to `duration` over the observed time (_observed_span), so a sequence
+    that goes quiet before the end is not read as a shorter, busier one.
+    Fixed-steps mode: arrivals over the time they span."""
     n_ev, t_tot = 0, 0.0
     for i in range(marks.shape[0]):
-        keep = cum[i] <= duration if duration > 0 else np.ones(len(dt[i]), bool)
-        n_ev += int(keep.sum()); t_tot += float(dt[i][keep].sum())
+        if duration > 0:
+            n_ev += int((cum[i] <= duration).sum()); t_tot += _observed_span(cum[i], duration)
+        else:
+            n_ev += len(dt[i]); t_tot += float(dt[i].sum())
     return n_ev / max(t_tot, 1e-9)
 
 
@@ -1006,15 +1126,34 @@ def verify_calibration(model, batch, device, target: float, sampler_kwargs: dict
 
 
 def bucketize(marks: np.ndarray, dt: np.ndarray, sign: np.ndarray, moving: np.ndarray,
-              bucket: float) -> Tuple[np.ndarray, np.ndarray]:
-    """Aggregate one contiguous stream into (r [T], activity [T]) per time bucket."""
-    t = np.cumsum(dt)
+              bucket: float, duration: Optional[float] = None) -> Tuple[np.ndarray, np.ndarray]:
+    """Aggregate one contiguous stream into (r [T], activity [T]) per time bucket.
+
+    Arrival i sits at cumsum(dt)[i] on a clock that starts at 0, so dt[0] is
+    the time from the start of the stream to its first arrival.  r is the
+    signed count of the price-moving types; activity is the number of
+    ARRIVALS (one per row, whatever the number of types the row carries, so a
+    real arrival with several types counts like a simulated one).
+
+    duration: seconds for which the stream was observed.  When given, the
+    result has exactly the whole buckets of [0, duration): buckets after the
+    last arrival are there as zeros (a stream that goes quiet is not cut
+    short), and arrivals at or beyond the last whole bucket are left out.
+    Without it the series ends with the bucket of the last arrival, which may
+    be a partial one.
+    """
+    t = np.cumsum(np.asarray(dt, dtype=float))
     idx = np.floor(t / bucket).astype(np.int64)
-    nb = int(idx[-1]) + 1 if len(idx) else 0
+    if duration is None:
+        nb = int(idx[-1]) + 1 if len(idx) else 0
+    else:
+        nb = int(math.floor(float(duration) / bucket + 1e-9))
+        keep = idx < nb
+        if not bool(keep.all()):
+            marks, idx = marks[keep], idx[keep]
     signed = marks[:, moving].astype(float) @ sign[moving]
-    activity = marks.sum(axis=1).astype(float)
-    r = np.bincount(idx, weights=signed, minlength=nb)
-    a = np.bincount(idx, weights=activity, minlength=nb)
+    r = np.bincount(idx, weights=signed, minlength=nb).astype(float)
+    a = np.bincount(idx, minlength=nb).astype(float)
     return r, a
 
 
@@ -1048,17 +1187,49 @@ def skewness(x: np.ndarray) -> float:
 
 
 def hill_index(x: np.ndarray, top_frac: float = 0.05) -> float:
-    """Hill tail-index estimator on |x| (larger = thinner tail; ~2-5 typical)."""
+    """Hill tail-index estimator on |x|: with the order statistics
+    X_(1) >= X_(2) >= ..., 1 / mean_{i <= k} log(X_(i) / X_(k+1)), k = the top
+    `top_frac` of ALL values (zeros count in the sample size, so the tail
+    fraction is the same for a series with many empty buckets and one with
+    few).  Larger = thinner tail.
+
+    It equals the exponent only for a power-law tail.  A thin tail gives a
+    finite value as well: hill_gaussian_reference() (6.0 at 5%) is what
+    Gaussian data return, so read a value near or above it as "no heavy
+    tail", not as an exponent.  NaN when fewer than 10 values lie above a
+    positive threshold."""
     a = np.sort(np.abs(np.asarray(x, dtype=float)))
-    a = a[a > 0]
-    k = max(int(len(a) * top_frac), 10)
-    if len(a) <= k:
+    n = len(a)
+    k = min(int(n * top_frac), int((a > 0).sum()) - 1)       # the threshold X_(k+1) must be positive
+    if k < 10:
         return float("nan")
-    tail = a[-k:]
-    return float(1.0 / np.mean(np.log(tail / a[-k])))
+    m = float(np.mean(np.log(a[n - k:] / a[n - k - 1])))
+    return float(1.0 / m) if m > 0 else float("nan")
+
+
+@functools.lru_cache(maxsize=None)
+def hill_gaussian_reference(top_frac: float = 0.05) -> float:
+    """The value hill_index converges to on Gaussian data: 1 / E[log(|X| / u) | |X| > u]
+    with P(|X| > u) = top_frac."""
+    lo, hi = 0.0, 40.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if math.erfc(mid / math.sqrt(2.0)) > top_frac:
+            lo = mid
+        else:
+            hi = mid
+    u = 0.5 * (lo + hi)
+    x = np.linspace(u, u + 12.0, 240001)
+    w = np.exp(-0.5 * x * x)
+    f = np.log(x / u) * w
+    return float((w[1:] + w[:-1]).sum() / (f[1:] + f[:-1]).sum())
 
 
 def fano(counts: np.ndarray, m: int) -> float:
+    """POOLED Fano factor of the count in windows of m buckets: one variance
+    over the whole series.  When the series is a concatenation of sequences,
+    differences of the rate between sequences enter the variance; fact F5
+    uses fano_within instead whenever the sequences are known."""
     nb = (len(counts) // m) * m
     if nb < m * 2:
         return float("nan")
@@ -1067,17 +1238,61 @@ def fano(counts: np.ndarray, m: int) -> float:
     return float(agg.var() / mu) if mu > 0 else float("nan")
 
 
+def fano_within(seqs, m: int) -> float:
+    """Fano factor of the count in windows of m buckets INSIDE sequences.
+
+    For every sequence (one rollout, or one real segment of the same length)
+    the window counts are compared with the mean of that sequence: the
+    variance (ddof 1) is taken per sequence, averaged over sequences, and
+    divided by the mean window count over all sequences.  A rate that differs
+    from one sequence to the next therefore does not count as clustering.
+    Sequences with fewer than two whole windows are left out.  On sequences of
+    equal length this is x.var(axis=1, ddof=1).mean() / x.mean(), the "Fano
+    within" column of scripts/mimic2_field_trace.py.
+    """
+    variances, total, n_windows = [], 0.0, 0
+    for c in seqs:
+        c = np.asarray(c, dtype=float)
+        nb = (len(c) // m) * m
+        if nb < m * 2:
+            continue
+        agg = c[:nb].reshape(-1, m).sum(axis=1)
+        variances.append(float(agg.var(ddof=1)))
+        total += float(agg.sum()); n_windows += len(agg)
+    if not variances or total <= 0:
+        return float("nan")
+    return float(np.mean(variances) / (total / n_windows))
+
+
+def split_sequences(x: np.ndarray, n: int) -> List[np.ndarray]:
+    """Consecutive pieces of n buckets of one long series (the tail is dropped)."""
+    n = int(n)
+    if n <= 0:
+        return []
+    return [x[i:i + n] for i in range(0, (len(x) // n) * n, n)]
+
+
 def aggregate(x: np.ndarray, m: int) -> np.ndarray:
     nb = (len(x) // m) * m
     return x[:nb].reshape(-1, m).sum(axis=1)
 
 
-def powerlaw_decay_exponent(ac: np.ndarray) -> float:
-    lags = np.arange(1, len(ac) + 1)
-    mask = ac > 1e-4
-    if mask.sum() < 5:
+def powerlaw_decay_exponent(ac: np.ndarray, n_obs: Optional[int] = None) -> float:
+    """Exponent beta of ACF(lag) ~ lag^-beta, fitted on the LEADING lags whose
+    autocorrelation is above the noise band 2 / sqrt(n_obs) (n_obs: the number
+    of buckets behind the estimate; without it the band is 1e-4).  The fit
+    stops at the first lag inside the band and needs five lags; otherwise NaN.
+
+    Fitting every positive lag instead, as before, returned an exponent for
+    white noise too (between -0.7 and 0.7 on 19200 buckets): the positive half
+    of the noise was fitted."""
+    ac = np.asarray(ac, dtype=float)
+    band = 2.0 / math.sqrt(n_obs) if n_obs else 1e-4
+    inside = np.nonzero(~(ac > band))[0]
+    n_lead = int(inside[0]) if len(inside) else len(ac)
+    if n_lead < 5:
         return float("nan")
-    coef = np.polyfit(np.log(lags[mask]), np.log(ac[mask]), 1)
+    coef = np.polyfit(np.log(np.arange(1, n_lead + 1)), np.log(ac[:n_lead]), 1)
     return float(-coef[0])
 
 
@@ -1086,21 +1301,36 @@ def leverage_curve(r: np.ndarray, max_lag: int = 20) -> np.ndarray:
     absr = np.abs(r)
     for k in range(1, max_lag + 1):
         a, b = r[:-k], absr[k:]
-        if a.std() == 0 or b.std() == 0:
-            out.append(0.0)
+        if len(a) < 3 or a.std() == 0 or b.std() == 0:
+            out.append(float("nan"))                 # undefined, not "no leverage"
         else:
             out.append(float(np.corrcoef(a, b)[0, 1]))
     return np.array(out)
 
 
 def rescaled_returns(r: np.ndarray, w: int = 20) -> np.ndarray:
-    """Returns standardized by trailing (strictly past) rolling volatility."""
-    out = []
-    for i in range(w, len(r)):
-        s = r[i - w:i].std()
-        if s > 0:
-            out.append(r[i] / s)
-    return np.array(out)
+    """Returns of ONE sequence divided by a volatility estimated from their past.
+
+    The squared volatility at bucket i is the equal-weight average of the
+    mean square of the w buckets before i and the mean square of the whole
+    sequence, both around the sequence mean; every bucket from the w-th on is
+    returned.  The second term keeps a quiet window from giving a volatility
+    near zero.  With the plain trailing standard deviation (the earlier
+    form) an iid series came out with heavier tails than it has, the more so
+    the sparser it is, and buckets after a constant window were dropped.  As
+    it is now, the excess kurtosis of the result is about 0.07 for iid
+    Gaussian data, stays near the raw value for an iid series, and falls
+    below the raw value when the variance clusters."""
+    c = np.asarray(r, dtype=float)
+    if len(c) <= w:
+        return np.zeros(0)
+    c = c - c.mean()
+    v = float((c * c).mean())
+    if v <= 0:
+        return np.zeros(0)
+    cs = np.concatenate([[0.0], np.cumsum(c * c)])
+    past = (cs[w:-1] - cs[:-w - 1]) / w              # mean square of buckets i-w .. i-1, for i = w .. n-1
+    return c[w:] / np.sqrt(0.5 * (past + v))
 
 
 def timescale_asymmetry(r: np.ndarray, m: int = 5) -> float:
@@ -1108,35 +1338,139 @@ def timescale_asymmetry(r: np.ndarray, m: int = 5) -> float:
     blocks = r[:nb].reshape(-1, m)
     vc = np.abs(blocks.sum(axis=1))
     vf = np.abs(blocks).sum(axis=1)
-    if len(vc) < 3 or vc.std() == 0 or vf.std() == 0:
+    if len(vc) < 3 or min(vc[:-1].std(), vc[1:].std(), vf[:-1].std(), vf[1:].std()) == 0:
         return float("nan")
     c1 = np.corrcoef(vc[:-1], vf[1:])[0, 1]
     c2 = np.corrcoef(vf[:-1], vc[1:])[0, 1]
     return float(c1 - c2)
 
 
-def all_facts(r: np.ndarray, a: np.ndarray, max_lag: int = 50) -> Dict:
+def _acf_or_nan(x: np.ndarray, max_lag: int) -> np.ndarray:
+    """acf(), with NaN where it is undefined (not zero, which reads as
+    "uncorrelated"): every lag of a constant series, and the lags for which a
+    short series has fewer than two pairs."""
+    x = np.asarray(x, dtype=float)
+    out = np.full(max_lag, np.nan)
+    if len(x) > 2 and x.std() > 0:
+        n_lag = min(max_lag, len(x) - 2)
+        out[:n_lag] = acf(x, n_lag)
+    return out
+
+
+def _corr(x: np.ndarray, y: np.ndarray) -> float:
+    if len(x) < 3 or np.std(x) == 0 or np.std(y) == 0:
+        return float("nan")
+    return float(np.corrcoef(x, y)[0, 1])
+
+
+def _over_sequences(stat, seqs, min_len: int = 2, shape: Tuple[int, ...] = ()):
+    """Mean over sequences of a statistic computed on each sequence by itself
+    (a number, or an array of shape `shape`), weighted with the sequence
+    lengths; NaN entries and sequences shorter than `min_len` are left out.
+    A sequence is an array, or a tuple of arrays of one length.  One sequence:
+    the statistic of that sequence."""
+    def length(s):
+        return len(s[0]) if isinstance(s, tuple) else len(s)
+
+    if len(seqs) == 1:
+        return np.asarray(stat(seqs[0]), dtype=float)
+    vals, wts = [], []
+    for s in seqs:
+        if length(s) >= min_len:
+            vals.append(np.asarray(stat(s), dtype=float)); wts.append(float(length(s)))
+    if not vals:
+        return np.full(shape, np.nan)
+    v = np.stack(vals)
+    ok = np.isfinite(v)
+    w = np.asarray(wts).reshape((-1,) + (1,) * (v.ndim - 1)) * ok
+    tot = w.sum(axis=0)
+    return np.where(tot > 0, (np.where(ok, v, 0.0) * w).sum(axis=0) / np.maximum(tot, 1e-300), np.nan)
+
+
+def all_facts(r: np.ndarray, a: np.ndarray, max_lag: int = 50, a_seqs=None, r_seqs=None) -> Dict:
+    """The facts of one (returns, activity) series.
+
+    a_seqs: the activity series as a list of sequences (the rollouts, or the
+    real segments, whose concatenation is `a`).  When given, F5 is the Fano
+    factor inside sequences (fano_within) and the pooled value moves to
+    f5_fano_pooled_vs_scale; without it F5 is the pooled value, as before.
+
+    r_seqs: the return series as the same sequences (needs a_seqs).  When
+    given, every other fact is computed inside sequences as well, so that a
+    level which differs from one sequence to the next (the mean and variance
+    of r, the mean of |r| and of the activity) does not enter, and no lag,
+    rolling window or aggregation block crosses a sequence boundary:
+      F1, F6, F8, F9  autocorrelations and the leverage curve of each
+                      sequence, averaged over sequences (weights: lengths);
+                      the F8 exponent is fitted on the averaged ACF of |r|;
+      F10, F11        the statistic of each sequence, averaged the same way;
+      F2, F3, F4, F7  moments of the returns pooled AFTER each sequence was
+                      standardised with its own mean and standard deviation
+                      at the bucket scale (F4: then summed in blocks inside
+                      the sequence; F7: rescaled inside the sequence);
+      Hill            on |r| / (standard deviation of its sequence), pooled.
+    Without r_seqs the series is one sequence and the same code gives the
+    pooled statistics.  A statistic that is undefined (a constant series) is
+    NaN.
+
+    An autocorrelation estimated on a sequence of n buckets with its own mean
+    is biased by about -1/n (-0.002 at n = 600), so compare sequences of one
+    length on the two sides, as _score_rollout does; f1_mean_abs_acf_noise_floor
+    is what F1 returns for white noise of the same total length.
+    """
     aggs = [1, 2, 5, 10, 20, 50]
-    ac_r = acf(r, max_lag)
-    ac_abs = acf(np.abs(r), max_lag)
+    r = np.asarray(r, dtype=float)
+    a = np.asarray(a, dtype=float)
+    if r_seqs is not None:
+        if (a_seqs is None or len(r_seqs) == 0 or len(a_seqs) != len(r_seqs)
+                or any(len(x) != len(y) for x, y in zip(r_seqs, a_seqs))):
+            raise ValueError("r_seqs needs a_seqs holding the same sequences (same number, same lengths)")
+        rs = [np.asarray(x, dtype=float) for x in r_seqs]
+        pairs = [(np.asarray(y, dtype=float), np.abs(x)) for x, y in zip(rs, a_seqs)]
+    else:
+        rs, pairs = [r], [(a, np.abs(r))]
+    n_obs = int(sum(len(x) for x in rs))
+    lev_lag = 20
+    ac_r = _over_sequences(lambda x: _acf_or_nan(x, max_lag), rs, 3, (max_lag,))
+    ac_abs = _over_sequences(lambda x: _acf_or_nan(np.abs(x), max_lag), rs, 3, (max_lag,))
+    lev = _over_sequences(lambda x: leverage_curve(x, lev_lag), rs, 3, (lev_lag,))
+    varying = [x for x in rs if len(x) > 1 and x.std() > 0]
+    zs = [(x - x.mean()) / x.std() for x in varying]                    # standardised inside the sequence
+
+    def pooled(parts):
+        return np.concatenate(parts) if parts else np.zeros(0)
+
+    def kurt(x):
+        return excess_kurtosis(x) if len(x) > 1 else float("nan")
+
+    z = pooled(zs)
+    fano_pooled = [fano(a, m) for m in aggs]
+    fano_seq = [fano_within(a_seqs, m) for m in aggs] if a_seqs is not None else None
     return {
         "f1_acf_returns": ac_r.tolist(),
         "f1_mean_abs_acf_1_10": float(np.mean(np.abs(ac_r[:10]))),
-        "f2_excess_kurtosis": excess_kurtosis(r),
-        "f2_hill_index": hill_index(r),
-        "f3_skewness": skewness(r),
-        "f4_kurtosis_vs_scale": [excess_kurtosis(aggregate(r, m)) for m in aggs],
+        # what f1_mean_abs_acf_1_10 is for white noise of this length: sqrt(2 / (pi n))
+        "f1_mean_abs_acf_noise_floor": float(math.sqrt(2.0 / (math.pi * n_obs))) if n_obs > 0 else float("nan"),
+        "f2_excess_kurtosis": kurt(z),
+        "f2_hill_index": hill_index(pooled([np.abs(x) / x.std() for x in varying])),
+        "f2_hill_gaussian_reference": hill_gaussian_reference(),
+        "f3_skewness": skewness(z) if len(z) > 1 else float("nan"),
+        "f4_kurtosis_vs_scale": [kurt(pooled([aggregate(x, m) for x in zs])) for m in aggs],
         "f4_scales": aggs,
-        "f5_fano_vs_scale": [fano(a, m) for m in aggs],
+        "f5_fano_vs_scale": fano_seq if fano_seq is not None else fano_pooled,
+        "f5_fano_kind": "within sequence" if fano_seq is not None else "pooled",
+        "f5_fano_pooled_vs_scale": fano_pooled,
+        "f5_n_sequences": int(len(a_seqs)) if a_seqs is not None else None,
         "f6_acf_abs_returns": ac_abs.tolist(),
         "f6_mean_acf_abs_1_10": float(np.mean(ac_abs[:10])),
-        "f7_rescaled_kurtosis": excess_kurtosis(rescaled_returns(r)),
-        "f8_powerlaw_exponent": powerlaw_decay_exponent(ac_abs),
-        "f9_leverage": leverage_curve(r).tolist(),
-        "f9_mean_leverage_1_10": float(np.mean(leverage_curve(r)[:10])),
-        "f10_volume_volatility_corr": float(np.corrcoef(a, np.abs(r))[0, 1]) if a.std() > 0 and np.abs(r).std() > 0 else float("nan"),
-        "f11_timescale_asymmetry": timescale_asymmetry(r),
-        "n_buckets": int(len(r)),
+        "f7_rescaled_kurtosis": kurt(pooled([rescaled_returns(x) for x in rs])),
+        "f8_powerlaw_exponent": powerlaw_decay_exponent(ac_abs, n_obs),
+        "f9_leverage": lev.tolist(),
+        "f9_mean_leverage_1_10": float(np.mean(lev[:10])),
+        "f10_volume_volatility_corr": float(_over_sequences(lambda p: _corr(p[0], p[1]), pairs, 3)),
+        "f11_timescale_asymmetry": float(_over_sequences(timescale_asymmetry, rs, 2)),
+        "n_buckets": n_obs,
+        "n_sequences": int(len(rs)),
     }
 
 
@@ -1144,7 +1478,8 @@ def all_facts(r: np.ndarray, a: np.ndarray, max_lag: int = 50) -> Dict:
 # Plot
 # ---------------------------------------------------------------------------
 
-def plot_facts(real: Dict, sim: Dict, r_real, r_sim, label: str, out: Path):
+def plot_facts(real: Dict, sim: Dict, r_real, r_sim, label: str, out: Path, kind: str = "pooled"):
+    """kind: how the facts were computed ("inside sequences of 600 s" or "pooled"), for the legend."""
     fig, axs = plt.subplots(4, 3, figsize=(15, 15))
     lags = np.arange(1, len(real["f1_acf_returns"]) + 1)
 
@@ -1162,7 +1497,8 @@ def plot_facts(real: Dict, sim: Dict, r_real, r_sim, label: str, out: Path):
     ax.set_yscale("log")
     ax.legend(frameon=False)
     style_ax(ax, f"F2 heavy tails  kurt R={real['f2_excess_kurtosis']:.1f} M={sim['f2_excess_kurtosis']:.1f}\n"
-                 f"Hill R={real['f2_hill_index']:.2f} M={sim['f2_hill_index']:.2f}", "r", "log density")
+                 f"Hill R={real['f2_hill_index']:.2f} M={sim['f2_hill_index']:.2f} "
+                 f"(Gaussian data: {real.get('f2_hill_gaussian_reference', float('nan')):.1f})", "r", "log density")
 
     ax = axs[0, 2]
     ax.bar([0, 1], [real["f3_skewness"], sim["f3_skewness"]], color=["#4C78A8", "#E45756"])
@@ -1179,7 +1515,8 @@ def plot_facts(real: Dict, sim: Dict, r_real, r_sim, label: str, out: Path):
     ax.plot(real["f4_scales"], real["f5_fano_vs_scale"], marker="o", label="real")
     ax.plot(sim["f4_scales"], sim["f5_fano_vs_scale"], marker="o", label="model")
     ax.set_xscale("log"); ax.legend(frameon=False)
-    style_ax(ax, "F5 intermittency (Fano factor of activity)", "aggregation (buckets)", "var/mean")
+    style_ax(ax, f"F5 intermittency (Fano factor of activity, {real.get('f5_fano_kind', 'pooled')})",
+             "aggregation (buckets)", "var/mean")
 
     ax = axs[1, 2]
     ax.plot(lags, real["f6_acf_abs_returns"], label="real", lw=1.5)
@@ -1197,7 +1534,8 @@ def plot_facts(real: Dict, sim: Dict, r_real, r_sim, label: str, out: Path):
     mr = pos_r > 1e-4; ms = pos_s > 1e-4
     if mr.any(): ax.loglog(lags[mr], pos_r[mr], label=f"real (β={real['f8_powerlaw_exponent']:.2f})")
     if ms.any(): ax.loglog(lags[ms], pos_s[ms], label=f"model (β={sim['f8_powerlaw_exponent']:.2f})")
-    ax.legend(frameon=False)
+    if mr.any() or ms.any():
+        ax.legend(frameon=False)
     style_ax(ax, "F8 slow decay of ACF |r| (log-log)", "lag", "ACF")
 
     ax = axs[2, 2]
@@ -1222,8 +1560,10 @@ def plot_facts(real: Dict, sim: Dict, r_real, r_sim, label: str, out: Path):
     ax.text(0.0, 0.95, f"Cont (2001) 11 stylized facts — {label}\n"
             f"real buckets: {real['n_buckets']:,}   model buckets: {sim['n_buckets']:,}\n"
             "returns proxy: signed order flow of price-moving\n"
-            "events (MO, IS@L1) per time bucket\n"
-            "activity proxy: events per bucket",
+            "events (MO, IS of every level) per time bucket\n"
+            "activity proxy: arrivals per bucket\n"
+            f"statistics: {kind}"
+            + (f"\n({real.get('n_sequences')} real, {sim.get('n_sequences')} model)" if kind != "pooled" else ""),
             va="top", fontsize=11, family="monospace")
     fig.suptitle(f"Stylized facts: real vs simulated ({label})", fontsize=15, weight="bold", y=1.0)
     plt.tight_layout()
@@ -1249,8 +1589,11 @@ def main():
     ap.add_argument("--rollout-steps", type=int, default=4000)
     ap.add_argument("--rollout-duration", type=float, default=0.0,
                     help="If > 0, roll out until every sequence reaches this many "
-                         "simulated SECONDS (hard cap 40000 steps) and truncate each "
-                         "sequence at exactly this duration; 0 = old fixed-steps mode")
+                         "simulated SECONDS and truncate each sequence at exactly this "
+                         "duration; every fact is then computed inside sequences of this "
+                         "duration. The inversion and thinning samplers stop at 40000 steps "
+                         "and say so (ROLLOUT_STEP_CAP); thinning-exact has no step cap. "
+                         "0 = old fixed-steps mode, pooled facts")
     ap.add_argument("--rollout-sequences", type=int, default=8)
     ap.add_argument("--rollout-seed", type=int, default=0)
     ap.add_argument("--rollout-seeds", default="",
@@ -1265,10 +1608,12 @@ def main():
     ap.add_argument("--dt-horizon", type=float, default=10.0)
     ap.add_argument("--dt-grid-points", type=int, default=64)
     ap.add_argument("--sampler", choices=["inversion", "thinning", "thinning-exact"], default="inversion",
-                    help="inversion = compensator-inversion on a quadrature grid (any model); "
+                    help="inversion = compensator-inversion on a quadrature grid (any model; an "
+                         "approximation, 40000 steps at most in fixed-duration mode); "
                          "thinning = Ogata thinning with SS2P2's exact closed-form upper bound "
-                         "(at most 200 proposals per gap); thinning-exact = the same bound with "
-                         "no cap on proposals, per-sequence clocks (carried state only)")
+                         "(same step cap); thinning-exact = the same bound with per-sequence "
+                         "clocks and no step cap (carried state only). A decoder with a "
+                         "closed-form compensator (mimic2) accepts thinning-exact only")
     ap.add_argument("--field-trace", default="",
                     help="mimic2: write the field at every arrival of the measured rollout "
                          "(left limit and jump, per mode) to this .npz; read by scripts/mimic2_field_trace.py")
@@ -1321,9 +1666,11 @@ def main():
                          "and equal-duration real segments; writes "
                          "realism_<label>.json")
     ap.add_argument("--match-durations", action="store_true",
-                    help="score REAL facts on bootstrap segments matching the simulated "
-                         "sequences in count and duration (equal-duration comparison), "
-                         "instead of one long real stream")
+                    help="the POOLED real reference (facts_real_pooled) on bootstrap segments "
+                         "matching the simulated sequences in count and duration, instead of "
+                         "one long real stream. The facts themselves (facts_real) are computed "
+                         "inside all consecutive pieces of --rollout-duration of the real "
+                         "stream, with or without this flag")
     ap.add_argument("--context-mode", choices=["window", "carried"], default="window",
                     help="window = sliding seq-length window re-encoded from a cold state "
                          "each step (training-faithful; memory truncated to the window); "
@@ -1375,11 +1722,24 @@ def main():
     sign, moving = build_sign_vectors(idx_to_event, em.num_events)
     print("PRICE_MOVING_TYPES", int(moving.sum()), "POS", int((sign > 0).sum()), "NEG", int((sign < 0).sum()), flush=True)
 
-    # Real stream
+    # A decoder with a closed-form compensator (mimic2) has modes down to a
+    # microsecond.  The grid inversion starts its grid at 1e-4 s and the window
+    # context reads float32 cumulative timestamps, so neither resolves them;
+    # only the exact sampler on the carried state does.
+    if getattr(model.decoder, "closed_compensator", False):
+        calibrating = args.fixed_k is None and args.calibrate_rate != 0.0
+        if args.sampler != "thinning-exact" or (calibrating and args.calibrate_sampler != "thinning-exact"):
+            raise SystemExit("this checkpoint (closed-form compensator) is sampled by --sampler thinning-exact "
+                             "--context-mode carried --rollout-duration > 0 only, and calibrated with "
+                             "--calibrate-sampler thinning-exact; the defaults (grid inversion) do not "
+                             "resolve its fastest modes")
+
+    # Real stream (bucketed after the rollout, once the number of types a
+    # simulated arrival carries is known)
     marks_r, dt_r = real_stream(test_loader, args.stride, args.max_real_windows)
-    r_real, a_real = bucketize(marks_r, dt_r, sign, moving, args.bucket_seconds)
-    real_rate = len(dt_r) / max(float(dt_r.sum()), 1e-9)
-    print("REAL events", len(dt_r), "buckets", len(r_real), "real_rate", round(real_rate, 4), flush=True)
+    real_seconds = float(dt_r.sum())
+    real_rate = len(dt_r) / max(real_seconds, 1e-9)
+    print("REAL events", len(dt_r), "seconds", round(real_seconds, 1), "real_rate", round(real_rate, 4), flush=True)
 
     # Closed-loop book feedback for state-conditioned models: vocab + depth
     # profile + tick scale from the v2 events themselves.
@@ -1521,6 +1881,24 @@ def main():
         print(f"FIELD_TRACE {len(FIELD_TRACE['t'])} arrivals x {FIELD_TRACE['left'].shape[1]} modes -> {args.field_trace}",
               flush=True)
         FIELD_TRACE = None
+    # Types per arrival.  A rollout that carries one type per arrival can only
+    # emit the scored type of an arrival (its first type in vocabulary order),
+    # so the real arrivals are reduced to that type before r_t is formed.  A
+    # rollout with several types per arrival is compared with the real sets.
+    sim_one_type = bool(sim_marks.sum(axis=-1).max() <= 1)
+    n_multi = int((marks_r.sum(axis=1) > 1).sum())
+    if sim_one_type and n_multi > 0:
+        marks_facts = scored_types(marks_r)
+        real_types = "scored type (first in vocabulary order)"
+    else:
+        marks_facts = marks_r
+        real_types = "all types of the arrival"
+    print(f"REAL_TYPES {n_multi} of {len(dt_r)} real arrivals ({n_multi / max(len(dt_r), 1):.2%}) carry several "
+          f"types; simulated arrivals carry {'one type' if sim_one_type else 'sets of types'}; "
+          f"real r_t from: {real_types}", flush=True)
+    # whole buckets of the observed stream only (no partial last bucket)
+    r_real, a_real = bucketize(marks_facts, dt_r, sign, moving, args.bucket_seconds, duration=real_seconds)
+    print("REAL buckets", len(r_real), flush=True)
     # One scored result per rollout seed: the whole rollout, or its block of
     # rows when several seeds were drawn in one batch.
     per = sim_marks.shape[0] // len(seeds)
@@ -1540,30 +1918,48 @@ def main():
             print(f"ROLLOUT_SEED {seed_j}: rows {j * per}..{(j + 1) * per - 1} of the batch -> {out_j}", flush=True)
         _score_rollout(args, out_j, seed_j, sim_marks[rows], sim_dt[rows], sim_cum[rows], thin, batch_info,
                        sign=sign, moving=moving, cal_target=cal_target, real_rate=real_rate,
-                       marks_r=marks_r, dt_r=dt_r, r_real=r_real, a_real=a_real, carried=carried,
+                       marks_r=marks_r, marks_facts=marks_facts, real_types=real_types,
+                       dt_r=dt_r, r_real=r_real, a_real=a_real, carried=carried,
                        rate_scale_k=rate_scale_k, model=model, first_batch=first_batch,
                        idx_to_event=idx_to_event)
 
 
 def _score_rollout(args, out, rollout_seed, sim_marks, sim_dt, sim_cum, thinning_stats, rollout_batch, *,
-                   sign, moving, cal_target, real_rate, marks_r, dt_r, r_real, a_real, carried,
-                   rate_scale_k, model, first_batch, idx_to_event):
+                   sign, moving, cal_target, real_rate, marks_r, marks_facts, real_types, dt_r, r_real, a_real,
+                   carried, rate_scale_k, model, first_batch, idx_to_event):
     """Stylized facts of one rollout (sequences = rows of sim_*) against the
-    real stream; writes stylized_facts_<label>.json and the figure to `out`."""
+    real stream; writes stylized_facts_<label>.json and the figure to `out`.
+
+    marks_facts: the real marks the facts are computed from (reduced to the
+    scored type when the rollout carries one type per arrival); r_real, a_real
+    are its bucketed series.  marks_r, the stream as loaded, goes to the
+    realism suite only.
+    """
     r_chunks, a_chunks = [], []
     n_sim_events = 0
     sim_time = 0.0
+    n_truncated = 0
     for i in range(sim_marks.shape[0]):
         if args.rollout_duration > 0:
+            # the whole duration was observed, however early the last arrival
+            # came: quiet buckets at the end are zeros, and the rate is over
+            # the duration (a sequence a step cap stopped early: over its span)
             keep = sim_cum[i] <= args.rollout_duration
             m_i, d_i = sim_marks[i][keep], sim_dt[i][keep]
+            span = _observed_span(sim_cum[i], args.rollout_duration)
+            n_truncated += int(span < args.rollout_duration)
+            r_i, a_i = bucketize(m_i, d_i, sign, moving, args.bucket_seconds, duration=span)
         else:
             m_i, d_i = sim_marks[i], sim_dt[i]
+            span = float(d_i.sum())
+            r_i, a_i = bucketize(m_i, d_i, sign, moving, args.bucket_seconds)
         n_sim_events += len(d_i)
-        sim_time += float(d_i.sum())
-        r_i, a_i = bucketize(m_i, d_i, sign, moving, args.bucket_seconds)
+        sim_time += span
         r_chunks.append(r_i); a_chunks.append(a_i)
     r_sim = np.concatenate(r_chunks); a_sim = np.concatenate(a_chunks)
+    if n_truncated:
+        print(f"SIM_TRUNCATED {n_truncated} of {sim_marks.shape[0]} sequences ended before "
+              f"{args.rollout_duration:.0f} s (step cap of the sampler)", flush=True)
     # Mean-rate fit gate: simulated vs real event rate (ev/s). If these diverge,
     # every downstream stylized fact is computed on a mis-scaled stream.
     sim_rate = n_sim_events / max(sim_time, 1e-9)
@@ -1577,33 +1973,57 @@ def _score_rollout(args, out, rollout_seed, sim_marks, sim_dt, sim_cum, thinning
     print("SIM events", n_sim_events, "buckets", len(r_sim),
           "sim_rate", round(sim_rate, 4), "real_rate", round(real_rate, 4), flush=True)
 
+    # Pooled reference (the numbers of the reports before 2026-12-02, kept for
+    # comparison as facts_*_pooled): one series per side.  Real: with
+    # --match-durations, bootstrap segments matching the simulated sequences in
+    # count and duration, concatenated; otherwise the whole real stream.
+    n_piece = int(round(args.rollout_duration / args.bucket_seconds)) if args.rollout_duration > 0 else 0
     if args.match_durations and args.rollout_duration > 0:
-        # Equal-duration comparison: score REAL facts on bootstrap segments with
-        # the same count and duration as the simulated sequences, aggregated the
-        # same way (bucketize per segment, concatenate), instead of one long
-        # stream -- so finite-sample effects match between the two columns.
         rng = np.random.default_rng(rollout_seed)
         t_real = np.cumsum(dt_r)
         total = float(t_real[-1])
-        n_seg = sim_marks.shape[0]
         rr_chunks, aa_chunks = [], []
-        for _ in range(n_seg):
+        for _ in range(sim_marks.shape[0]):
             t0 = rng.uniform(0.0, max(total - args.rollout_duration, 1e-9))
-            i0 = int(np.searchsorted(t_real, t0))
-            i1 = int(np.searchsorted(t_real, t0 + args.rollout_duration))
-            if i1 <= i0 + 1:
+            m_s, d_s = cut_segment(marks_facts, dt_r, t_real, t0, args.rollout_duration)
+            if len(d_s) < 2:
                 continue
-            rr, aa = bucketize(marks_r[i0:i1], dt_r[i0:i1], sign, moving, args.bucket_seconds)
+            rr, aa = bucketize(m_s, d_s, sign, moving, args.bucket_seconds, duration=args.rollout_duration)
             rr_chunks.append(rr); aa_chunks.append(aa)
-        r_real_scored = np.concatenate(rr_chunks); a_real_scored = np.concatenate(aa_chunks)
-        print(f"MATCH_DURATIONS real facts on {len(rr_chunks)} bootstrap segments x "
-              f"{args.rollout_duration:.0f}s (buckets {len(r_real_scored)})", flush=True)
+        r_real_pooled = np.concatenate(rr_chunks); a_real_pooled = np.concatenate(aa_chunks)
+        print(f"MATCH_DURATIONS pooled real reference on {len(rr_chunks)} bootstrap segments x "
+              f"{args.rollout_duration:.0f}s (buckets {len(r_real_pooled)})", flush=True)
     else:
-        r_real_scored, a_real_scored = r_real, a_real
+        r_real_pooled, a_real_pooled = r_real, a_real
 
-    facts_real = all_facts(r_real_scored, a_real_scored)
-    facts_sim = all_facts(r_sim, a_sim)
-    plot_facts(facts_real, facts_sim, r_real_scored, r_sim, args.label, out)
+    # The facts: inside sequences of the rollout duration, on both sides (the
+    # Fano rule of 2026-12-02, applied to every fact).  Simulated: the rollout
+    # sequences.  Real: ALL consecutive pieces of the rollout duration of the
+    # real stream, so the real column uses the whole stream, does not depend
+    # on the rollout seed, and matches the rollouts in sequence length.
+    # Rollouts limited by a step count have no common duration: pooled only.
+    if n_piece > 0:
+        real_r_seqs = split_sequences(r_real, n_piece)
+        real_a_seqs = split_sequences(a_real, n_piece)
+        if not real_r_seqs:                  # real stream shorter than one piece: it is the one sequence
+            real_r_seqs, real_a_seqs = [r_real], [a_real]
+            print(f"REAL stream shorter than {args.rollout_duration:.0f}s: scored as one sequence of "
+                  f"{len(r_real)} buckets", flush=True)
+        kind = f"inside sequences of {args.rollout_duration:.0f} s"
+        print(f"FACTS within sequences of {args.rollout_duration:.0f}s: real {len(real_r_seqs)} consecutive "
+              f"pieces, simulated {len(r_chunks)} sequences (pooled kept as facts_*_pooled)", flush=True)
+        r_real_scored = np.concatenate(real_r_seqs); a_real_scored = np.concatenate(real_a_seqs)
+        facts_real = all_facts(r_real_scored, a_real_scored, a_seqs=real_a_seqs, r_seqs=real_r_seqs)
+        facts_sim = all_facts(r_sim, a_sim, a_seqs=a_chunks, r_seqs=r_chunks)
+        facts_real_pooled = all_facts(r_real_pooled, a_real_pooled)
+        facts_sim_pooled = all_facts(r_sim, a_sim)
+    else:
+        kind = "pooled"
+        r_real_scored = r_real_pooled
+        facts_real = all_facts(r_real_pooled, a_real_pooled)
+        facts_sim = all_facts(r_sim, a_sim)
+        facts_real_pooled = facts_sim_pooled = None
+    plot_facts(facts_real, facts_sim, r_real_scored, r_sim, args.label, out, kind=kind)
 
     headline = {}
     for key, name in [
@@ -1633,6 +2053,13 @@ def _score_rollout(args, out, rollout_seed, sim_marks, sim_dt, sim_cum, thinning
         "calibrate_rate_target": cal_target,
         "calibrate_split": args.calibrate_split if args.calibrate_rate != 0.0 else None,
         "match_durations": bool(args.match_durations),
+        "fano": facts_sim["f5_fano_kind"],       # "within sequence" (of rollout_duration) or "pooled"
+        # how facts_real / facts_model and the headline were computed (every fact, not F5 alone)
+        "statistics": "within sequence" if facts_real_pooled is not None else "pooled",
+        "real_sequences": facts_real["n_sequences"],     # consecutive pieces of the real stream
+        "real_types": real_types,                        # which types of a real arrival enter r_t
+        "activity": "arrivals per bucket",
+        "truncated_sequences": n_truncated,              # simulated sequences a step cap ended early
         "rate_scale_k": rate_scale_k,
         "calibrate_sampler": args.calibrate_sampler if cal_target is not None else None,
         "warm_windows": args.warm_windows,
@@ -1641,10 +2068,14 @@ def _score_rollout(args, out, rollout_seed, sim_marks, sim_dt, sim_cum, thinning
         "rollout_seed": rollout_seed,
         "rollout_batch": rollout_batch,          # None: this seed was drawn alone
         "thinning_stats": thinning_stats,
-        "return_proxy": "signed order flow of MO_* and IS_*_L1 per bucket (side b/a = bid/ask)",
+        "return_proxy": "signed order flow of MO_* and IS_* (every level, out-of-K included) per bucket "
+                        "(side b/a = bid/ask)",
         "headline": headline,
         "facts_real": facts_real,
         "facts_model": facts_sim,
+        # one series per side, sequences concatenated (None when the facts above are pooled already)
+        "facts_real_pooled": facts_real_pooled,
+        "facts_model_pooled": facts_sim_pooled,
     }
     save_json(out / f"stylized_facts_{args.label}.json", summary)
     print(json.dumps(headline, indent=2))
