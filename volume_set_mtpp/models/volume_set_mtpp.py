@@ -37,6 +37,14 @@ try:
     from .mimic2_decoder import Mimic2Decoder, DEFAULT_MEMORIES as DEFAULT_MIMIC2_MEMORIES  # photon-counting rate law
 except Exception:
     Mimic2Decoder, DEFAULT_MIMIC2_MEMORIES = None, None
+try:
+    from .mimic4_decoder import Mimic4Decoder, MEMORY_RANGE as MIMIC4_MEMORY_RANGE  # one emitter and one detector per type
+except Exception:
+    Mimic4Decoder, MIMIC4_MEMORY_RANGE = None, None
+try:
+    from .mimic6_decoder import Mimic6Decoder, DEFAULT_MEMORIES as DEFAULT_MIMIC6_MEMORIES  # colour = type, a prism, one light
+except Exception:
+    Mimic6Decoder, DEFAULT_MIMIC6_MEMORIES = None, None
 
 
 _GL_CACHE: Dict[int, Tuple[torch.Tensor, torch.Tensor]] = {}
@@ -1082,6 +1090,60 @@ def create_volume_set_mtpp(
             # state after a click, M6h; a config written before the rule existed has no key
             # and keeps the earlier arrival update
             backaction=bool(config.get('mimic2_backaction', False)),
+            # 'sides' (mimic5): every mode even or odd under the exchange of bid and ask, one
+            # reference amplitude per pair; a config without the key keeps the free sorter
+            sorter=config.get('mimic2_sorter', None) or 'free',
+            type_pairs=config.get('mimic2_type_pairs', None),
+        )
+    elif decoder_type == 'mimic4':
+        # One emitter and one detector per event type (homodyne counting with a
+        # single detector per emitter, exact click, no gain).  See mimic4_decoder.py.
+        if Mimic4Decoder is None:
+            raise ImportError('Mimic4Decoder is unavailable')
+        decoder = Mimic4Decoder(
+            channel_embedding=channel_embedding,
+            time_embedding=time_embedding,
+            recurrent_hidden_size=config['recurrent_hidden_size'],
+            num_channels=num_channels,
+            num_layers=config.get('s2p2_layers', 2),
+            dropout=config.get('s2p2_dropout', 0.0),
+            input_dependent_dynamics=config.get('s2p2_input_dependent_dynamics', True),
+            target_rate=config.get('target_rate', 40.6),
+            use_scan=config.get('s2p2_scan', False),
+            # arrivals per second of every scored type on the training split (None: an even split)
+            type_rates=config.get('mimic4_type_rates', None),
+            memory_range=config.get('mimic4_memory_range', None) or MIMIC4_MEMORY_RANGE,
+            branch_table=config.get('mimic4_branch_table', 0.1),
+            branch_network=config.get('mimic4_branch_network', 0.3),
+            time_quantum=config.get('mimic4_time_quantum', 1e-6),
+            # 0: every emitter starts at the mean time between two arrivals of its type
+            memory_start=config.get('mimic4_memory_start', 0.0) or 0.0,
+        )
+    elif decoder_type == 'mimic6':
+        # Colour = type: one light of K colours behind a prism, K detectors, a reference
+        # amplitude per colour, the memories of mimic3 for every colour, one gain.  See
+        # mimic6_decoder.py.
+        if Mimic6Decoder is None:
+            raise ImportError('Mimic6Decoder is unavailable')
+        decoder = Mimic6Decoder(
+            channel_embedding=channel_embedding,
+            time_embedding=time_embedding,
+            recurrent_hidden_size=config['recurrent_hidden_size'],
+            num_channels=num_channels,
+            num_layers=config.get('s2p2_layers', 2),
+            dropout=config.get('s2p2_dropout', 0.0),
+            input_dependent_dynamics=config.get('s2p2_input_dependent_dynamics', True),
+            target_rate=config.get('target_rate', 40.6),
+            use_scan=config.get('s2p2_scan', False),
+            # arrivals per second of every scored type on the training split (None: an even split)
+            type_rates=config.get('mimic6_type_rates', None),
+            memories=config.get('mimic6_memories', None) or DEFAULT_MIMIC6_MEMORIES,
+            branch_table=config.get('mimic6_branch_table', 0.1),
+            branch_network=config.get('mimic6_branch_network', 0.3),
+            fill=config.get('mimic6_fill', 0.1),
+            time_quantum=config.get('mimic6_time_quantum', 1e-6),
+            # the state after a click (C6); False leaves the field in place at an arrival
+            click=bool(config.get('mimic6_click', True)),
         )
     elif decoder_type == 'lgm':
         if LGMSetDecoder is None:

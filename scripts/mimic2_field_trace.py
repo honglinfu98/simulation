@@ -131,10 +131,21 @@ def analyse(tr, label, tag):
 
     print(f"A  per mode   (mean 1/(1+|psi|^2) at arrivals {inv.mean():.4g}; stored arrivals per arrival "
           f"{stored.mean():.4f}; channel share of the energy put in {out['channel_energy_in_share']:.4f})")
+    # sorter "sides" (mimic5): every mode is even or odd under the exchange of bid and ask
+    par = np.asarray(tr["parity"], dtype=np.float64) if "parity" in tr else None
+    if par is not None and len(par) == nf:
+        odd = par < 0
+        out["odd_energy_out_share"] = float(out_share[odd].sum())
+        out["odd_energy_in_share"] = float(in_share[odd].sum())
+        print(f"   sorter SIDES: odd modes release {out_share[odd].sum():.4f} of the energy and receive "
+              f"{in_share[odd].sum():.4f}; mean |psi|^2 at arrivals, even {e_left[:, ~odd].sum(1).mean():.4g}, "
+              f"odd {e_left[:, odd].sum(1).mean():.4g}")
     print(f"   {'mode':>12} {'memory s':>10} {'energy':>10} {'out share':>10} {'in share':>10} {'cross/self':>10} "
           f"{'mean/rms':>10}")
     for j in range(nf):
         kind = "channel" if j < R else "background"
+        if par is not None and len(par) == nf:
+            kind = ("ch " if j < R else "bg ") + ("even" if par[j] > 0 else "odd")
         print(f"   {kind:>12} {fmt(mem[j])} {fmt(e_left[:, j].mean())} {fmt(out_share[j])} {fmt(in_share[j])} "
               f"{fmt(cross_e[:, j].sum() / max(self_e[:, j].sum(), 1e-300))} {fmt(mean_j[j] / max(rms_j[j], 1e-300))}")
 
@@ -343,6 +354,8 @@ def real_trace(args):
                gain=float(dec.gain()), dark=float(dec.dark().sum()), kappa=1.0, duration=T)
     if click:
         out["factor"] = torch.cat(facs).numpy()[full]
+    if getattr(dec, "sorter", "free") == "sides":
+        out["parity"] = dec.mode_parity.double().cpu().numpy()
     return out, W
 
 

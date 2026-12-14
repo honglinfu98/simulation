@@ -134,7 +134,40 @@ TRACE_REAL_WINDOWS="${TRACE_REAL_WINDOWS:-2048}"
 # are set to 1 for it, whatever was passed.  Task folders and result files carry
 # the tag mimic3-s<seed>; the configuration stores decoder_type mimic2 and
 # model_name mimic3.
-ARMS=(intf-base intf-twin intf-full mimic2 mimic3)
+# mimic4 (the user's name, 2026-12-05), tasks 16-18 -> mimic4 s1-3: one emitter
+# and one detector per event type (volume_set_mtpp/models/mimic4_decoder.py,
+# train.py --decoder-type mimic4).  A decoder of its own: no analysers, no
+# gain, a memory and a reference amplitude per type; rollouts by Ogata
+# thinning under the emitters' bound, kappa = the clock of the emitters.
+# M4_MEMORY_RANGE: smallest and largest memory an emitter may learn, seconds.
+# The M2_* options and the field trace do not apply to it.
+M4_MEMORY_RANGE="${M4_MEMORY_RANGE:-1e-6,100}"; M4_MEMORY_RANGE="${M4_MEMORY_RANGE//+/,}"
+# M4_MEMORY_START (added 2026-12-05): the memory every emitter starts from, seconds;
+# 0 (default) = the mean time between two arrivals of its type on the training days.
+M4_MEMORY_START="${M4_MEMORY_START:-0}"
+# mimic5 (the user's name, 2026-12-11), tasks 19-21 -> mimic5 s1-3: mimic3 with
+# the sorter tied to the two sides of the book (S1-S4 of mimic2_decoder.py).
+# One light and 68 detectors as in mimic3; every mode is even or odd under the
+# exchange of bid and ask, each memory of M2_MEMORIES carries an even and an odd
+# mode in the channel and in the background (36 modes for nine memories, mimic3
+# has 18), and the two types of a bid / ask pair share one reference amplitude.
+# It is train.py --decoder-type mimic5; M2_BG_CENTRE, M2_REFERENCE and
+# M2_BACKACTION are set to 1 for it.  Task folders and result files carry the
+# tag mimic5-s<seed>; the configuration stores decoder_type mimic2,
+# mimic2_sorter sides and model_name mimic5.
+# mimic6 (the user's name, 2026-12-14), tasks 22-24 -> mimic6 s1-3: colour = type
+# (volume_set_mtpp/models/mimic6_decoder.py, train.py --decoder-type mimic6).  One
+# light of 68 colours behind a prism, one detector and one reference amplitude
+# per colour, every colour with the memories M6_MEMORIES (the nine of mimic3 by
+# default; they share the colour's one output), one gain; an arrival of type a
+# pumps every colour through the tables a, c [68, 68, memories].  A decoder of
+# its own; rollouts by Ogata thinning under a bound over a window ahead, kappa =
+# a factor of the rates (the gain) as in mimic3.  M6_CLICK=0 leaves the field in
+# place at an arrival (--mimic6-no-click).  The M2_* and M4_* options and the
+# field trace do not apply to it.
+M6_MEMORIES="${M6_MEMORIES:-1e-6,1e-5,1e-4,1e-3,1e-2,1e-1,1,10,100}"; M6_MEMORIES="${M6_MEMORIES//+/,}"
+M6_CLICK="${M6_CLICK:-1}"; export M6_CLICK                 # read by the settings check below
+ARMS=(intf-base intf-twin intf-full mimic2 mimic3 mimic4 mimic5 mimic6)
 T="${SGE_TASK_ID:-1}"
 case "$T" in ''|*[!0-9]*) T=1 ;; esac          # non-array submissions set SGE_TASK_ID=undefined
 AI=$(( (T - 1) / 3 ))
@@ -152,9 +185,16 @@ case "$ARM" in
              fi ;;
   mimic3)    M2_BG_CENTRE=1; M2_REFERENCE=1; M2_BACKACTION=1      # exported above: the settings check reads them
              EXTRA="--decoder-type mimic3 --mimic2-memories $M2_MEMORIES" ;;
+  mimic4)    EXTRA="--decoder-type mimic4 --mimic4-memory-range $M4_MEMORY_RANGE --mimic4-memory-start $M4_MEMORY_START" ;;
+  mimic5)    M2_BG_CENTRE=1; M2_REFERENCE=1; M2_BACKACTION=1      # exported above: the settings check reads them
+             EXTRA="--decoder-type mimic5 --mimic2-memories $M2_MEMORIES" ;;
+  mimic6)    EXTRA="--decoder-type mimic6 --mimic6-memories $M6_MEMORIES"
+             [ "$M6_CLICK" = "0" ] && EXTRA="$EXTRA --mimic6-no-click" ;;
   *) echo "bad task id $T"; exit 2 ;;
 esac
-IS_M2=0; case "$ARM" in mimic2|mimic3) IS_M2=1 ;; esac      # the arms of the mimic2 decoder
+IS_M2=0; case "$ARM" in mimic2|mimic3|mimic5) IS_M2=1 ;; esac      # the arms of the mimic2 decoder
+IS_M4=0; case "$ARM" in mimic4) IS_M4=1 ;; esac             # the arm of the mimic4 decoder
+IS_M6=0; case "$ARM" in mimic6) IS_M6=1 ;; esac             # the arm of the mimic6 decoder
 export M2_ARM="$ARM"                                        # read by the settings check below
 EXTRA="$EXTRA --s2p2-layers 2 --ss2p2-wnorm-cap $ZMAX --target-rate -1 --tbptt --s2p2-scan --stateful-val"
 EXTRA="$EXTRA --split-mode day --split-days $SPLIT_DAYS --event-schema $SCHEMA"
@@ -166,6 +206,8 @@ SF_COMMON="--sampler thinning-exact --calibrate-sampler thinning-exact --warm-wi
 # samplers of the same process.
 CLOSED_SAMPLER="${CLOSED_SAMPLER:-thinning}"
 [ "$IS_M2" = 1 ] && SF_COMMON="$SF_COMMON --closed-sampler $CLOSED_SAMPLER"
+[ "$IS_M4" = 1 ] && SF_COMMON="$SF_COMMON --closed-sampler thinning"      # mimic4: Ogata thinning only
+[ "$IS_M6" = 1 ] && SF_COMMON="$SF_COMMON --closed-sampler thinning"      # mimic6: Ogata thinning only
 SF_CAL="--calibrate-rate -1 --calibrate-split val --calibrate-probe-duration $ROLLOUT_DURATION --calibrate-final-tol $CAL_TOL --calibrate-bracket-step $CAL_STEP"
 
 cd "$REPO" || { echo "REPO_NOT_VISIBLE $REPO on $(hostname)"; exit 1; }
@@ -224,6 +266,23 @@ from volume_set_mtpp.training.train import build_parser, resolve_decoder_default
 a = build_parser().parse_args(sys.argv[1:])
 filled = resolve_decoder_defaults(a)
 ok = a.compensator == "quadrature" and a.count_untyped is True
+if a.decoder_type == "mimic2" and __import__("os").environ.get("M2_ARM") == "mimic4":
+    print("arm mimic4 resolved to the mimic2 decoder"); sys.exit(3)
+if (a.decoder_type == "mimic6") != (__import__("os").environ.get("M2_ARM") == "mimic6"):
+    print(f"arm {__import__('os').environ.get('M2_ARM')} resolved to the decoder {a.decoder_type}"); sys.exit(3)
+if a.decoder_type == "mimic6":
+    import os
+    click = not bool(a.mimic6_no_click)
+    ok = (a.compensator == "closed" and a.count_untyped is True and a.model_name == "mimic6"
+          and "compensator" in filled and "count_untyped" in filled
+          and click == (os.environ.get("M6_CLICK", "1") == "1"))
+    print(f"decoder=mimic6 model={a.model_name} compensator={a.compensator} count_untyped={a.count_untyped} "
+          f"colours=one_per_type memories_s={a.mimic6_memories} click_rule={click} "
+          f"time_quantum_s={a.mimic6_time_quantum} "
+          f"branch_table={a.mimic6_branch_table} branch_network={a.mimic6_branch_network} fill={a.mimic6_fill} "
+          f"event_schema={a.event_schema} split={a.split_mode}:{a.split_days} "
+          f"from_decoder_defaults={'+'.join(filled) or 'none'} ok={ok}")
+    sys.exit(0 if ok else 3)
 if a.decoder_type == "ss2p2i":
     ok = ok and "compensator" in filled and "count_untyped" in filled
 if a.decoder_type == "mimic2":
@@ -236,11 +295,27 @@ if a.decoder_type == "mimic2":
     ok = ok and click == (os.environ.get("M2_REFERENCE", "0") == "1" and os.environ.get("M2_BACKACTION", "1") == "1")
     if os.environ.get("M2_ARM") == "mimic3":       # the arm mimic3 must resolve to the model mimic3
         ok = ok and a.model_name == "mimic3" and bool(a.mimic2_bg_centre) and bool(a.mimic2_reference) and click
+    if os.environ.get("M2_ARM") == "mimic5":       # the arm mimic5 must resolve to the model mimic5
+        ok = (ok and a.model_name == "mimic5" and bool(a.mimic2_bg_centre) and bool(a.mimic2_reference) and click
+              and a.mimic2_sorter == "sides")
+    else:                                          # every other arm of this decoder has the free sorter
+        ok = ok and a.mimic2_sorter == "free"
     print(f"decoder=mimic2 model={a.model_name} compensator={a.compensator} count_untyped={a.count_untyped} "
           f"memories_s={a.mimic2_memories} bg_memories_s={a.mimic2_bg_memories or 'same'} "
           f"time_quantum_s={a.mimic2_time_quantum} bg_centre={a.mimic2_bg_centre} "
-          f"reference={a.mimic2_reference} click_rule={click} event_schema={a.event_schema} "
+          f"reference={a.mimic2_reference} click_rule={click} sorter={a.mimic2_sorter} event_schema={a.event_schema} "
           f"split={a.split_mode}:{a.split_days} from_decoder_defaults={'+'.join(filled) or 'none'} ok={ok}")
+    sys.exit(0 if ok else 3)
+if a.decoder_type == "mimic4":
+    import os
+    ok = (a.compensator == "closed" and a.count_untyped is True and a.model_name == "mimic4"
+          and "compensator" in filled and "count_untyped" in filled and os.environ.get("M2_ARM") == "mimic4")
+    print(f"decoder=mimic4 model={a.model_name} compensator={a.compensator} count_untyped={a.count_untyped} "
+          f"emitters=one_per_type memory_range_s={a.mimic4_memory_range} memory_start_s={a.mimic4_memory_start} "
+          f"time_quantum_s={a.mimic4_time_quantum} "
+          f"branch_table={a.mimic4_branch_table} branch_network={a.mimic4_branch_network} "
+          f"event_schema={a.event_schema} split={a.split_mode}:{a.split_days} "
+          f"from_decoder_defaults={'+'.join(filled) or 'none'} ok={ok}")
     sys.exit(0 if ok else 3)
 print(f"decoder={a.decoder_type} compensator={a.compensator} count_untyped={a.count_untyped} "
       f"z_max={a.ss2p2_wnorm_cap} quad_nodes={a.quad_nodes}/{a.quad_nodes_eval} intf_mode={a.intf_mode} "
@@ -256,6 +331,8 @@ log "SETTINGS $(echo "$SETTINGS" | tail -1)"
 if [ "${RUN_TESTS:-0}" = "1" ]; then
   log "TESTS $(date)"
   TESTFILE=tests/test_ss2p2i.py; [ "$IS_M2" = 1 ] && TESTFILE=tests/test_mimic2.py
+  [ "$IS_M4" = 1 ] && TESTFILE=tests/test_mimic4.py
+  [ "$IS_M6" = 1 ] && TESTFILE=tests/test_mimic6.py
   python3 -u "$TESTFILE" > "$B/tests.log" 2>&1; TEST_RC=$?
   tail -2 "$B/tests.log" | tee -a "$ML"
   [ "$TEST_RC" -eq 0 ] || fail tests "$TEST_RC"
@@ -279,8 +356,8 @@ python3 -u -m volume_set_mtpp.training.train --data-dir "$DATA" --max-files "$MA
 TRAIN_RC=$?
 log "TRAIN_RC=$TRAIN_RC"
 { [ "$TRAIN_RC" -eq 0 ] && [ -s "$CKPT" ]; } || { tail -25 "$B/train.log" | tee -a "$ML"; fail train "$TRAIN_RC"; }
-grep -E "Loaded compact store|Target rate|ss2p2i settings|mimic2 settings|mimic2 field|Interference channel|Rate ceiling|Compensator|Stateful validation:" "$B/train.log" | cut -c1-400 | tee -a "$ML"
-if [ "$IS_M2" = 1 ]; then grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-2400 | tee -a "$ML"
+grep -E "Loaded compact store|Target rate|ss2p2i settings|mimic2 settings|mimic2 sorter|mimic2 field|mimic4 settings|mimic4 emitters|mimic6 settings|mimic6 colours|Interference channel|Rate ceiling|Compensator|Stateful validation:" "$B/train.log" | cut -c1-600 | tee -a "$ML"
+if [ "$IS_M2" = 1 ] || [ "$IS_M4" = 1 ] || [ "$IS_M6" = 1 ]; then grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-2400 | tee -a "$ML"
 else grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-600 | tee -a "$ML"; fi
 python3 -c "
 import json, sys
@@ -290,10 +367,27 @@ keys = ('decoder_type', 'quad_compensator', 'count_untyped_arrivals', 'ss2p2_wno
         'intf_signed_fraction', 'intf_alpha_init', 's2p2_consistent_query')
 if c.get('decoder_type') == 'mimic2':
     keys = ('decoder_type', 'model_name', 'compensator', 'count_untyped_arrivals', 'mimic2_memories', 'mimic2_bg_memories',
-            'mimic2_time_quantum', 'mimic2_bg_centre', 'mimic2_reference', 'mimic2_backaction', 'mimic2_branch_channel', 'mimic2_branch_background', 'mimic2_fill',
+            'mimic2_time_quantum', 'mimic2_bg_centre', 'mimic2_reference', 'mimic2_backaction', 'mimic2_sorter', 'mimic2_branch_channel', 'mimic2_branch_background', 'mimic2_fill',
             'mimic2_init_scales', 'event_schema', 'split_mode', 'split_days', 'target_rate',
             'intf_signed_fraction', 's2p2_consistent_query')
-print('CONFIG', json.dumps({k: c.get(k) for k in keys}))" "$B/train/config.json" | tee -a "$ML"
+if c.get('decoder_type') == 'mimic4':
+    keys = ('decoder_type', 'model_name', 'compensator', 'count_untyped_arrivals', 'mimic4_memory_range',
+            'mimic4_memory_start', 'mimic4_time_quantum', 'mimic4_branch_table', 'mimic4_branch_network', 'event_schema', 'split_mode',
+            'split_days', 'target_rate', 's2p2_consistent_query')
+if c.get('decoder_type') == 'mimic6':
+    keys = ('decoder_type', 'model_name', 'compensator', 'count_untyped_arrivals', 'mimic6_memories', 'mimic6_click',
+            'mimic6_time_quantum', 'mimic6_branch_table', 'mimic6_branch_network', 'mimic6_fill', 'event_schema',
+            'split_mode', 'split_days', 'target_rate', 's2p2_consistent_query')
+out = {k: c.get(k) for k in keys}
+if c.get('decoder_type') == 'mimic6':
+    sc = c.get('mimic6_init_scales') or {}
+    out['mimic6_start'] = {'gain': sc.get('gain'), 'reference_share': sc.get('reference_share'),
+                           'branching_start': sc.get('branching_start')}
+if c.get('decoder_type') == 'mimic4':
+    sc = c.get('mimic4_init_scales') or {}
+    out['mimic4_start'] = {'reference_share': sc.get('reference_share'), 'branching_start': sc.get('branching_start'),
+                           'memories_min_max': [min(sc.get('memories', [0])), max(sc.get('memories', [0]))]}
+print('CONFIG', json.dumps(out))" "$B/train/config.json" | tee -a "$ML"
 fi    # want train
 
 if want genuine && [ "$SKIP_PRED" = "0" ]; then

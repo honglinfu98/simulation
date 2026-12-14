@@ -84,6 +84,46 @@ kept: a click belongs to one emitter, and the state that emitter has after it
 is given to all of them, so the stored arrivals s log(1 + |psi|^2) change by
 s times what one emitter's click changes.
 
+Sorter tied to the two sides of the book (sorter="sides", added 2026-12-11; off
+by default; with the three options above it is the model "mimic5").  The
+arrangement of this decoder is one light and K detectors: the field psi is
+the light, shared by all types, the frame Q is the sorter that sends it to
+the detectors, and the type of an arrival is the detector that clicked.  A
+free Q knows nothing about what the K types are.  The vocabulary is two sides
+times K/2 (kind, level) pairs: every type (b, k) on the bid has a partner
+(a, k) on the ask.  With sorter="sides"
+
+    S1  pairs             type e = (side, k), k = 1 .. K/2, from the names of the vocabulary
+    S2  parity            every mode j is even (sigma_j = +1) or odd (sigma_j = -1) under the
+                          exchange of the two sides:
+                          Q[(b, k), j] = q_kj / sqrt(2),   Q[(a, k), j] = sigma_j q_kj / sqrt(2)
+                          with q [K/2, n]; the even columns of q are orthonormal, and so are the odd
+                          ones, which makes the columns of Q orthonormal (M1 holds as written)
+    S3  one reference     beta_(b, k) = beta_(a, k) = b_k, with b orthogonal to the even columns
+        per pair          of q.  sum_e beta_e l_e = 0 then holds mode by mode: for an odd mode the
+                          two ports of every pair cancel, for an even mode by the projection
+    S4  modes             every memory carries an even and an odd mode, in the channel and in the
+                          background: R and P are twice the number of memories given
+                          (psi = [Z even | Z odd | B even | B odd], each block ordered by memory)
+
+Nothing else changes: M2, M3h, M4, M5, M6c, M6h, M7 and the samplers read Q
+and beta as before.  With x+ and x- the parts of l_e . psi that come from the
+even and from the odd modes (x- taken with the sign of the bid), the two rates
+of a pair are
+
+    rate_(b, k) = s [ ((b_k + x+ + x-)^2 + b_k^2 |psi|^2) / (1 + |psi|^2) ]
+    rate_(a, k) = s [ ((b_k + x+ - x-)^2 + b_k^2 |psi|^2) / (1 + |psi|^2) ]
+
+so their difference is 4 s (b_k + x+) x- / (1 + |psi|^2): a pair is a balanced
+homodyne detector that reads the sign of the odd field against b_k + x+, and
+their sum does not see that sign.  Changing the sign of every odd mode
+exchanges the two rates of every pair.  The frame has (K/2) n free numbers
+for n modes where the free sorter has K n: twice the modes of the free sorter
+at the same count.  The feedback tables a and c stay free tables [K, .];
+they START with the parity of their mode (odd channel modes as the signed
+flow, even channel modes as the unsigned flow of the price-moving types,
+background columns as random vectors of the mode's parity).
+
 The backbone (S2P2 layers, LayerNorm'd output u, gate) is SS2P2's; it is read
 only at arrivals, where it sets the background kick.  The softmin rate head
 and the softmax mark head of SS2P2 are not used.
@@ -103,7 +143,7 @@ OBSERVED gaps to it (snap_gaps) before anything else reads them.
 from __future__ import annotations
 
 import math
-from typing import Dict, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
@@ -115,6 +155,46 @@ DEFAULT_MEMORIES = (1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0)
 KICK_VAR0 = 0.2          # E[(V g)_p^2] of a freshly initialised kick layer (xavier V, gated g)
 DARK_FLOOR = 1e-12
 BACKACTION_FLOOR = 1e-6  # floor of |1 + r| in the state after a click (M6h): |f| <= 1e6
+SORTERS = ("free", "sides")
+
+
+def side_pairs(names: Sequence[str]) -> List[Tuple[int, int]]:
+    """S1: the (bid, ask) index pairs of a vocabulary whose names carry the
+    side as their second field (LO_b_L3 / LO_a_L3, MO_b_L1 / MO_a_L1,
+    IS_b_OUT / IS_a_OUT).  Every type must have its partner."""
+    index = {str(n): i for i, n in enumerate(names)}
+    pairs, seen = [], set()
+    for i, name in enumerate(names):
+        parts = str(name).split("_")
+        if len(parts) < 2 or parts[1] not in ("b", "a"):
+            raise ValueError(f"type '{name}' names no side; the sorter 'sides' needs bid / ask pairs")
+        if parts[1] != "b":
+            continue
+        partner = "_".join([parts[0], "a"] + parts[2:])
+        if partner not in index:
+            raise ValueError(f"type '{name}' has no partner '{partner}' in the vocabulary")
+        pairs.append((i, index[partner]))
+        seen.update((i, index[partner]))
+    if len(seen) != len(names) or 2 * len(pairs) != len(names):
+        raise ValueError(f"{len(names)} types do not form bid / ask pairs ({len(pairs)} pairs found)")
+    return pairs
+
+
+def mimic2_mode_layout(memories: Sequence[float], bg_memories: Optional[Sequence[float]] = None,
+                       sorter: str = "free"):
+    """Memories of the channel modes, memories of the background modes and the
+    parity of every mode (channel first), as the decoder lays them out.  The
+    free sorter has one mode per memory given and no parity (zeros).  The
+    sorter "sides" (S4) has an even and an odd mode per memory: each block is
+    [even modes by memory | odd modes by memory]."""
+    ch = [float(x) for x in memories]
+    bg = [float(x) for x in (bg_memories if bg_memories else memories)]
+    if sorter == "sides":
+        parity = [1.0] * len(ch) + [-1.0] * len(ch) + [1.0] * len(bg) + [-1.0] * len(bg)
+        return ch + ch, bg + bg, parity
+    if sorter != "free":
+        raise ValueError(f"sorter must be one of {SORTERS}, got '{sorter}'")
+    return ch, bg, [0.0] * (len(ch) + len(bg))
 
 
 def mimic2_init_scales(memories: Sequence[float], bg_memories: Sequence[float], rate: float,
@@ -181,6 +261,8 @@ class Mimic2Decoder(SS2P2SetDecoder):
         bg_centre: bool = False,
         reference: bool = False,
         backaction: bool = False,
+        sorter: str = "free",
+        type_pairs: Optional[Sequence[Sequence[int]]] = None,
         **_ignore,
     ):
         super().__init__(
@@ -197,8 +279,11 @@ class Mimic2Decoder(SS2P2SetDecoder):
         )
         # SS2P2's rate head and mark head are replaced by the analysers.
         del self.rate_w, self.raw_scale, self.mark
-        memories = [float(x) for x in memories]
-        bg_memories = [float(x) for x in (bg_memories if bg_memories else memories)]
+        if sorter not in SORTERS:
+            raise ValueError(f"sorter must be one of {SORTERS}, got '{sorter}'")
+        self.sorter = str(sorter)
+        # one mode per memory given (free sorter), or an even and an odd one (S4)
+        memories, bg_memories, parity = mimic2_mode_layout(memories, bg_memories, self.sorter)
         if min(memories + bg_memories) <= 0:
             raise ValueError("memories must be positive")
         self.R, self.P = len(memories), len(bg_memories)
@@ -234,20 +319,43 @@ class Mimic2Decoder(SS2P2SetDecoder):
             if signs.numel() != self.K:
                 raise ValueError(f"type_signs has {signs.numel()} entries, vocabulary has {self.K}")
         self.register_buffer("type_signs", signs.clone())
+        sides = self.sorter == "sides"
+        if sides:
+            if not self.reference:
+                raise ValueError("sorter='sides' needs reference=True: a pair of detectors reads the sign "
+                                 "of the odd field against the reference amplitude it shares (S3)")
+            self._register_sides(parity, type_pairs, signs)
 
         # a_{e,r} = s_e alpha_r at init: every channel mode starts as the signed flow at its memory
-        self.amp_raw = nn.Parameter(signs.unsqueeze(1).expand(self.K, self.R).clone())
+        amp0 = signs.unsqueeze(1).expand(self.K, self.R).clone()
+        if sides:
+            # the signed flow is odd under the exchange of the sides: it is the start of the odd
+            # channel modes.  The even ones start as the unsigned flow of the price-moving types.
+            amp0[:, self.mode_parity[: self.R] > 0] = signs.abs().unsqueeze(1)
+        self.amp_raw = nn.Parameter(amp0)
         self.kick = nn.Linear(H, self.P)
         nn.init.xavier_uniform_(self.kick.weight)
         nn.init.zeros_(self.kick.bias)
         if self.bg_centre:
             # c [K, P]: how each type turns the backbone's kick size into a kick (M6c)
-            self.bg_table = nn.Parameter(torch.randn(self.K, self.P))
-        frame0 = torch.randn(self.K, self.n)
-        if self.reference:
-            # columns with zero sum: Q starts orthogonal to the constant vector, so equal
-            # reference amplitudes satisfy sum_e beta_e l_e = 0 at the start
-            frame0 = frame0 - frame0.mean(dim=0, keepdim=True)
+            if sides:
+                # a random start with the parity of each mode: c_(a, k) = sigma_j c_(b, k)
+                half = torch.randn(self.K // 2, self.P)
+                self.bg_table = nn.Parameter(half[self.pair_of] * self.port_sign[:, self.R:])
+            else:
+                self.bg_table = nn.Parameter(torch.randn(self.K, self.P))
+        if sides:
+            # q [K/2, n] in pair space (S2).  Even columns with zero sum: they start orthogonal to
+            # the constant vector, so equal reference amplitudes satisfy S3 at the start.
+            frame0 = torch.randn(self.K // 2, self.n)
+            even = self.mode_parity > 0
+            frame0[:, even] = frame0[:, even] - frame0[:, even].mean(dim=0, keepdim=True)
+        else:
+            frame0 = torch.randn(self.K, self.n)
+            if self.reference:
+                # columns with zero sum: Q starts orthogonal to the constant vector, so equal
+                # reference amplitudes satisfy sum_e beta_e l_e = 0 at the start
+                frame0 = frame0 - frame0.mean(dim=0, keepdim=True)
         self.frame_raw = nn.Parameter(frame0)                                  # Q = its orthonormal factor
         self.log_gain = nn.Parameter(torch.tensor(math.log(sc["gain"])))
         if self.reference:
@@ -257,11 +365,52 @@ class Mimic2Decoder(SS2P2SetDecoder):
             # optimiser step of the size of the learning rate is then a small relative change of beta
             # (with beta itself as the parameter, about 0.02, a step of 2e-3 was 10% of it).
             self.register_buffer("ref_unit", torch.tensor(math.sqrt(sc["dark"] / self.K)))
-            self.ref_raw = nn.Parameter(torch.ones(self.K))
+            # one free number per type, or per bid / ask pair with the sorter "sides" (S3)
+            self.ref_raw = nn.Parameter(torch.ones(self.K // 2 if sides else self.K))
         else:
             self.log_dark = nn.Parameter(torch.full((self.K,), math.log(sc["dark"] / self.K)))
         self.collect_stats = False
         self._stats: Dict[str, torch.Tensor] = {}
+
+    def _register_sides(self, parity: Sequence[float], type_pairs, signs: torch.Tensor) -> None:
+        """Index tables of the sorter "sides" (S1, S2): the pair of every type,
+        the parity of every mode, and the sign with which each detector reads
+        each mode (bid +1; ask the parity of the mode)."""
+        K, n = self.K, self.n
+        if type_pairs is None:
+            from volume_set_mtpp.training.data_loader import (
+                _fixed_bfnx_event_names, LEGACY_EVENT_TYPES, TOTAL_EVENT_TYPES)
+            if K not in (LEGACY_EVENT_TYPES, TOTAL_EVENT_TYPES):
+                raise ValueError(f"type_pairs is required for a {K}-type vocabulary")
+            type_pairs = side_pairs(_fixed_bfnx_event_names(K))
+        pairs = torch.as_tensor([[int(b), int(a)] for b, a in type_pairs], dtype=torch.long)
+        if K % 2 or tuple(pairs.shape) != (K // 2, 2) or sorted(pairs.flatten().tolist()) != list(range(K)):
+            raise ValueError(f"type_pairs must split the {K} types into {K // 2} (bid, ask) pairs")
+        if not torch.equal(signs[pairs[:, 0]], -signs[pairs[:, 1]]):
+            raise ValueError("the price-direction signs of a bid / ask pair must be opposite")
+        par = torch.tensor([float(x) for x in parity], dtype=torch.float32)
+        even = (par > 0).nonzero(as_tuple=True)[0]
+        odd = (par < 0).nonzero(as_tuple=True)[0]
+        if even.numel() + odd.numel() != n:
+            raise ValueError("every mode of the sorter 'sides' must be even or odd")
+        if even.numel() > K // 2 - 1 or odd.numel() > K // 2:
+            raise ValueError(f"{even.numel()} even and {odd.numel()} odd modes do not fit {K // 2} pairs "
+                             f"(at most {K // 2 - 1} even, so that a reference is left, and {K // 2} odd)")
+        pair_of = torch.empty(K, dtype=torch.long)
+        pair_of[pairs[:, 0]] = torch.arange(K // 2)
+        pair_of[pairs[:, 1]] = torch.arange(K // 2)
+        port_sign = torch.ones(K, n)
+        port_sign[pairs[:, 1]] = par.unsqueeze(0)
+        unsort = torch.empty(n, dtype=torch.long)
+        unsort[torch.cat([even, odd])] = torch.arange(n)
+        self.register_buffer("mode_parity", par)            # [n]: +1 even, -1 odd
+        self.register_buffer("pair_bid", pairs[:, 0].clone())
+        self.register_buffer("pair_ask", pairs[:, 1].clone())
+        self.register_buffer("pair_of", pair_of)            # [K]: the pair of each type
+        self.register_buffer("port_sign", port_sign)        # [K, n]
+        self.register_buffer("even_modes", even)
+        self.register_buffer("odd_modes", odd)
+        self.register_buffer("mode_unsort", unsort)         # [even | odd] columns -> mode order
 
     # ------------------------------------------------------------- parameters
     @staticmethod
@@ -283,30 +432,52 @@ class Mimic2Decoder(SS2P2SetDecoder):
         """A^T, [K, R]: row e is the amplitude vector a_e."""
         return self.amp_raw * self.alpha.to(self.amp_raw.dtype)
 
+    def _pair_frame(self) -> torch.Tensor:
+        """q, [K/2, n] (S2, wide precision): the frame in pair space.  Its even
+        columns are orthonormal and so are its odd columns (two factorisations)."""
+        raw = self.frame_raw.to(self._wide(self.frame_raw.device))
+        qe = torch.linalg.qr(raw[:, self.even_modes], mode="reduced")[0]
+        qo = torch.linalg.qr(raw[:, self.odd_modes], mode="reduced")[0]
+        return torch.cat([qe, qo], dim=1)[:, self.mode_unsort]
+
     def frame(self) -> torch.Tensor:
         """Q, [K, n], orthonormal columns.  With a reference amplitude the
-        factorisation runs in wide precision (see reference_amplitudes)."""
+        factorisation runs in wide precision (see reference_amplitudes).
+        With the sorter "sides" the two detectors of a pair read a mode with
+        the same weight, and with the opposite sign if the mode is odd (S2)."""
+        if self.sorter == "sides":
+            q = self._pair_frame()
+            return q[self.pair_of] * self.port_sign.to(q.dtype) * math.sqrt(0.5)
         if self.reference:
             return torch.linalg.qr(self.frame_raw.to(self._wide(self.frame_raw.device)), mode="reduced")[0]
         return torch.linalg.qr(self.frame_raw, mode="reduced")[0]
+
+    def _reference_now(self) -> torch.Tensor:
+        """beta from the parameters as they are (no cache)."""
+        if self.sorter == "sides":
+            # S3: one amplitude per pair, the part of ref_raw orthogonal to the even columns of
+            # q; the odd modes cancel between the two detectors of every pair
+            qe = self._pair_frame()[:, self.even_modes]
+            r = self.ref_raw.to(qe.dtype) * self.ref_unit.to(qe.dtype)
+            return (r - qe @ (qe.t() @ r))[self.pair_of]
+        q = self.frame()
+        r = self.ref_raw.to(q.dtype) * self.ref_unit.to(q.dtype)
+        return r - q @ (q.t() @ r)
 
     def reference_amplitudes(self) -> torch.Tensor:
         """beta, [K] (M3h): the part of the free vector ref_raw orthogonal to
         the columns of Q, so sum_e beta_e l_e = sqrt(gamma) * (Q^T beta) = 0 by
         construction.  Wide precision: the fastest analysers carry
         sqrt(gamma) of order 1e3, and what is left of Q^T beta is multiplied
-        by it in the sum of the type rates.  Cached like the analysers."""
+        by it in the sum of the type rates.  Cached like the analysers.
+        With the sorter "sides" the two types of a pair share one amplitude (S3)."""
         if not self.reference:
             raise RuntimeError("this mimic2 decoder has no reference amplitude (reference=False)")
         if torch.is_grad_enabled() and (self.frame_raw.requires_grad or self.ref_raw.requires_grad):
-            q = self.frame()
-            r = self.ref_raw.to(q.dtype) * self.ref_unit.to(q.dtype)
-            return r - q @ (q.t() @ r)
+            return self._reference_now()
         key = (self.frame_raw._version, self.ref_raw._version, self.frame_raw.device, self.frame_raw.dtype)
         if getattr(self, "_reference_key", None) != key:
-            q = self.frame().detach()
-            r = self.ref_raw.detach().to(q.dtype) * self.ref_unit.to(q.dtype)
-            self._reference_cached = r - q @ (q.t() @ r)
+            self._reference_cached = self._reference_now().detach()
             self._reference_key = key
         return self._reference_cached
 
@@ -729,6 +900,11 @@ class Mimic2Decoder(SS2P2SetDecoder):
                                       / self.type_signs.abs().sum().clamp_min(1.0)) for r in range(self.R)],
         }
         out["click_rule"] = bool(self.backaction)          # True: state after a click is (L_e + beta_e) Psi (M6h)
+        out["sorter"] = self.sorter                        # "sides": every mode even or odd under bid <-> ask (S2)
+        if self.sorter == "sides":
+            out["mode_parity"] = [int(x) for x in self.mode_parity.tolist()]      # +1 even, -1 odd, per mode
+            odd = self.mode_parity < 0
+            out["odd_energy_out_share"] = float(out_e[odd.to(out_e.device)].sum() / out_e.sum().clamp_min(1e-300))
         if "stored_click" in s:
             n_typed = max(float(s["n_typed"]), 1.0)
             n_click = gain * float(s["stored_click"]) / n_arr

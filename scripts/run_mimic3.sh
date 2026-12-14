@@ -66,7 +66,7 @@ grep -q "def _click_factor" "$REPO/volume_set_mtpp/models/mimic2_decoder.py" \
   || { echo "$REPO has no click rule (M6h) in mimic2_decoder.py"; exit 1; }
 grep -q "'mimic3'" "$REPO/volume_set_mtpp/training/train.py" \
   || { echo "$REPO/volume_set_mtpp/training/train.py does not know --decoder-type mimic3"; exit 1; }
-grep -q "mimic2 mimic3)" "$REPO/scripts/ss2p2i_book.sh" \
+grep -q "ARMS=(.*mimic2 mimic3" "$REPO/scripts/ss2p2i_book.sh" \
   || { echo "$REPO/scripts/ss2p2i_book.sh has no arm mimic3"; exit 1; }
 grep -q 'MODEL="${MODEL:-mimic2}"' "$REPO/scripts/run_mimic2.sh" \
   || { echo "$REPO/scripts/run_mimic2.sh does not take MODEL"; exit 1; }

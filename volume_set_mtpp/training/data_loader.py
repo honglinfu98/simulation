@@ -757,6 +757,22 @@ def scored_type_fraction(dataset, type_mask: torch.Tensor, chunk: int = 1_000_00
     return n_hit / max(n_all, 1)
 
 
+def scored_type_counts(dataset, n_types: int, chunk: int = 1_000_000):
+    """Number of arrivals of every SCORED type (first active type in vocabulary
+    order, i.e. marks.argmax) in the split's zones.  Returns (counts [n_types],
+    number of arrivals including untyped ones)."""
+    counts = torch.zeros(int(n_types), dtype=torch.float64)
+    n_all = 0
+    for lo, hi in dataset.zones:
+        for a in range(int(lo), int(hi), chunk):
+            b = min(a + chunk, int(hi))
+            m = dataset.marks[a:b]
+            typed = m.sum(dim=-1) > 0
+            counts += torch.bincount(m.argmax(dim=-1)[typed], minlength=int(n_types)).to(torch.float64)
+            n_all += b - a
+    return counts, n_all
+
+
 # ---------------------------------------------------------------------------
 # Compact per-day store and whole-day (day-blocked) splits
 # ---------------------------------------------------------------------------

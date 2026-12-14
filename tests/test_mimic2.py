@@ -718,7 +718,7 @@ def _click_model(seed, double=True, **kw):
     return _reference_model(seed, double=double, mimic2_backaction=True, **kw)
 
 
-def test_click_rule():
+def test_click_rule(**kw):
     """backaction (M6h): the state after an arrival of type e is the one of
     homodyne counting, Psi <- (L_e + beta_e) Psi with Psi = (1, psi) and
     L_e = |0><l_e|, i.e. psi <- psi / (1 + l_e.psi / beta_e), and the centred
@@ -728,9 +728,10 @@ def test_click_rule():
     which the rule without the click does not; the two-pass scan equals a
     plain loop; a cut window equals the uncut one; untyped arrivals leave the
     field in place; the jump still has mean zero under the mark distribution;
-    compute_loss is the likelihood; the floor at r = -1; the options."""
+    compute_loss is the likelihood; the floor at r = -1; the options.
+    Options of the model (the sorter of mimic5) come in as keywords."""
     from volume_set_mtpp.models.mimic2_decoder import BACKACTION_FLOOR, DARK_FLOOR
-    model = _click_model(seed=51)
+    model = _click_model(seed=51, **kw)
     dec = model.decoder
     assert dec.backaction and dec.reference
     n, R, H, Lh = dec.n, dec.R, dec.recurrent_hidden_size, dec.num_layers
@@ -853,7 +854,7 @@ def test_click_rule():
         assert gr is not None and bool(torch.isfinite(gr).all()) and float(gr.abs().max()) > 0, name
     # options: the rule needs the reference; a config without the key keeps the earlier update;
     # train.py switches the rule on with --mimic2-reference unless --mimic2-no-backaction is given
-    assert not _reference_model(seed=51).decoder.backaction
+    assert not _reference_model(seed=51, **kw).decoder.backaction
     try:
         make_model(seed=51, mimic2_bg_centre=True, mimic2_backaction=True)
         raise AssertionError("backaction without the reference amplitude was accepted")
@@ -865,20 +866,20 @@ def test_click_rule():
     assert build_parser().parse_args(["--decoder-type", "mimic2", "--mimic2-reference",
                                       "--mimic2-no-backaction"]).mimic2_no_backaction is True
     # same parameters with and without the rule: the first left limit agrees, later ones do not
-    plain = _reference_model(seed=51)
+    plain = _reference_model(seed=51, **kw)
     with torch.no_grad():
         _, lp = states_of(plain, marks, dt)
     assert torch.equal(lp[:, 0], left[:, 0]) and not torch.allclose(lp[:, 5:, -n:], left[:, 5:, -n:])
 
 
-def test_click_rule_in_the_sampler():
+def test_click_rule_in_the_sampler(**kw):
     """Rollouts of the model with the click rule, scored by the likelihood
     code: the per-gap compensators are Exp(1), the drawn types follow the mark
     distribution, the energy balance is exact, the mean rate is the
     reference's rate over 1 - n_branch, and the field trace holds the factor
     of each click with the jump that followed it (right = f left + jump)."""
     from volume_set_mtpp.evaluation import stylized_facts as sf
-    model = _click_model(seed=41, memories=(1e-4, 1e-2, 1.0), rate=40.0)
+    model = _click_model(seed=41, memories=(1e-4, 1e-2, 1.0), rate=40.0, **kw)
     dec = model.decoder
     model.eval()
     n, T = 24, 60.0
@@ -991,12 +992,225 @@ def test_mimic3_name():
     assert bool(torch.isfinite(loss))
 
 
+SIDES = dict(mimic2_sorter="sides")       # the sorter of mimic5 (S1-S4 of mimic2_decoder.py)
+
+
+def test_sides_sorter():
+    """sorter="sides" (S1-S4, mimic5): the types are bid / ask pairs, every mode
+    is even or odd under the exchange of the two sides, a pair shares one
+    reference amplitude, and every memory carries an even and an odd mode.
+    Checked: the pairs of the vocabulary; the layout of the modes; the frame
+    has orthonormal columns with the parity of S2, in the same number of free
+    values as the free frame of half the modes; sum_e beta_e l_e = 0, for the
+    odd modes port by port; the type rates are M3h and sum to M4; a pair is a
+    balanced detector (difference and sum of its two rates); changing the sign
+    of the odd modes exchanges the two rates of every pair and the factors of
+    their clicks; the starting values; the options; old configurations."""
+    from volume_set_mtpp.models.mimic2_decoder import DARK_FLOOR, mimic2_mode_layout, side_pairs
+    from volume_set_mtpp.training.data_loader import _fixed_bfnx_event_names
+    names = _fixed_bfnx_event_names(K)
+    pairs = side_pairs(names)
+    assert len(pairs) == K // 2 and (MO_B, MO_A) in pairs
+    assert all(names[b].split("_")[1] == "b" and names[a] == names[b].replace("_b_", "_a_") for b, a in pairs)
+    try:
+        side_pairs(names[:-1])
+        raise AssertionError("a vocabulary with an unpaired type was accepted")
+    except ValueError:
+        pass
+    ch, bg, par0 = mimic2_mode_layout(MEMS, None, "sides")
+    assert ch == list(MEMS) * 2 and bg == ch and par0 == [1.0] * 9 + [-1.0] * 9 + [1.0] * 9 + [-1.0] * 9
+    assert mimic2_mode_layout(MEMS, None, "free") == (list(MEMS), list(MEMS), [0.0] * 18)
+
+    # ---- a fresh model: sizes and starting values
+    opts = dict(mimic2_bg_centre=True, mimic2_reference=True, mimic2_backaction=True)
+    d0 = make_model(seed=61, **opts, **SIDES).decoder
+    free = make_model(seed=61, **opts).decoder
+    assert d0.sorter == "sides" and (d0.R, d0.P, d0.n) == (18, 18, 36)
+    assert free.sorter == "free" and (free.R, free.P, free.n) == (9, 9, 18)
+    assert tuple(d0.frame_raw.shape) == (K // 2, 36) and tuple(d0.ref_raw.shape) == (K // 2,)
+    assert d0.frame_raw.numel() == free.frame_raw.numel()            # twice the modes, the same count
+    assert torch.equal(d0.omega[:9], d0.omega[9:18]) and torch.equal(d0.omega[:18], d0.omega[18:])
+    bid, ask, par = d0.pair_bid, d0.pair_ask, d0.mode_parity
+    assert par.tolist() == par0 and sorted(torch.cat([bid, ask]).tolist()) == list(range(K))
+    start = math.sqrt(d0.init_scales["dark"] / K)                     # equal amplitudes, the starting dark rate
+    assert float((d0.reference_amplitudes() - start).abs().max()) < 1e-6 * start
+    assert abs(float(d0.dark().sum()) - d0.init_scales["dark"]) < 1e-6 * d0.init_scales["dark"]
+    assert abs(d0.init_scales["gain"] - free.init_scales["gain"]) < 1e-9 * free.init_scales["gain"]
+    # the feedback tables are free tables [K, .] that start with the parity of their mode
+    assert tuple(d0.amp_raw.shape) == (K, 18) and tuple(d0.bg_table.shape) == (K, 18)
+    assert torch.equal(d0.amp_raw[ask], d0.amp_raw[bid] * par[:18])
+    assert torch.equal(d0.bg_table[ask], d0.bg_table[bid] * par[18:])
+    sg = d0.type_signs.unsqueeze(1)
+    assert torch.equal(d0.amp_raw[:, 9:], sg.expand(K, 9)) and torch.equal(d0.amp_raw[:, :9], sg.abs().expand(K, 9))
+
+    # ---- a model moved away from its start
+    model = _click_model(seed=61, **SIDES)
+    dec = model.decoder
+    n = dec.n
+    Q, L, beta, s = dec.frame(), dec.analysers(), dec.reference_amplitudes(), float(dec.gain())
+    gamma = 2.0 * dec.omega
+    even, odd = par > 0, par < 0
+    assert float((Q.t() @ Q - torch.eye(n, dtype=Q.dtype)).abs().max()) < 1e-12
+    assert torch.equal(Q[ask], Q[bid] * par.to(Q.dtype))             # S2, exactly
+    assert torch.allclose(L.t() @ L, torch.diag(gamma), rtol=1e-10, atol=1e-8 * float(gamma.max()))
+    assert torch.equal(beta[bid], beta[ask])                          # S3: one amplitude per pair
+    assert float(beta.std()) > 0.1 * float(beta.abs().mean())         # and they differ between pairs here
+    assert float((L.t() @ beta).abs().max()) < 1e-12 * float(beta.norm()) * float(gamma.max().sqrt())
+    ports = L[bid] * beta[bid].unsqueeze(1) + L[ask] * beta[ask].unsqueeze(1)
+    assert float(ports[:, odd].abs().max()) == 0.0                    # odd modes: the two ports of a pair cancel
+    assert float(ports[:, even].abs().max()) > 0.0                    # even modes: balanced over the pairs only
+
+    g = torch.Generator().manual_seed(4)
+    M = 3000
+    psi = torch.randn(M, n, generator=g, dtype=torch.float64) * \
+        10.0 ** (4.0 * torch.rand(M, 1, generator=g, dtype=torch.float64) - 3.0)
+    x = psi @ L.t()
+    energy = (psi ** 2).sum(-1, keepdim=True)
+    norm1 = 1.0 + energy
+    rel = dec.field_type_rates(psi)
+    assert torch.allclose(rel, (x ** 2 + 2.0 * beta * x) / norm1 + beta ** 2 + DARK_FLOOR, rtol=1e-9, atol=1e-13)   # M3h
+    assert torch.allclose(s * rel.sum(-1), dec.field_rate(psi), rtol=1e-9)                                           # M4
+    # the pair (b, k), (a, k): x+ from the even modes is common, x- from the odd modes has opposite signs
+    # (to rounding: the two columns of a matrix product need not agree in the last digit)
+    xe, xo = (psi * even) @ L.t(), (psi * odd) @ L.t()
+    assert float((xo[:, ask] + xo[:, bid]).abs().max()) <= 1e-12 * float(xo.abs().max())
+    assert float((xe[:, ask] - xe[:, bid]).abs().max()) <= 1e-12 * float(xe.abs().max())
+    b = beta[bid]
+    total = rel[:, bid] + rel[:, ask]
+    want_diff = 4.0 * (b + xe[:, bid]) * xo[:, bid] / norm1
+    want_sum = 2.0 * ((b + xe[:, bid]) ** 2 + xo[:, bid] ** 2 + b * b * energy) / norm1 + 2.0 * DARK_FLOOR
+    assert float(((rel[:, bid] - rel[:, ask] - want_diff).abs() / total).max()) < 1e-9
+    assert torch.allclose(total, want_sum, rtol=1e-9, atol=1e-13)
+    # the sign of the odd field: exchanges the two rates of every pair, leaves the total
+    flipped = dec.field_type_rates(psi * par)
+    assert torch.allclose(flipped[:, bid], rel[:, ask], rtol=1e-9, atol=1e-15)
+    assert torch.allclose(flipped[:, ask], rel[:, bid], rtol=1e-9, atol=1e-15)
+    assert torch.allclose(dec.field_rate(psi * par), dec.field_rate(psi), rtol=1e-12)
+    assert float(((flipped - rel).abs() / rel).max()) > 0.5
+    partner = torch.empty(K, dtype=torch.long)
+    partner[bid], partner[ask] = ask, bid
+    e = torch.randint(0, K, (M,), generator=g)
+    with torch.no_grad():
+        assert torch.allclose(dec.click_factors(psi * par, partner[e]), dec.click_factors(psi, e), rtol=1e-8)
+    # a free frame has no such symmetry
+    fr = _click_model(seed=61).decoder
+    psi_f = psi[:, :fr.n]
+    sign_f = torch.cat([torch.ones(9), -torch.ones(9)]).double()
+    rel_f = fr.field_type_rates(psi_f)
+    assert not torch.allclose(fr.field_type_rates(psi_f * sign_f)[:, bid], rel_f[:, ask], rtol=1e-2)
+
+    # ---- float32 parameters: the condition and the sum hold to rounding of the wide type
+    d32 = _click_model(seed=61, double=False, **SIDES).decoder
+    assert d32.frame_raw.dtype == torch.float32 and d32.reference_amplitudes().dtype == torch.float64
+    assert torch.allclose(float(d32.gain()) * d32.field_type_rates(psi).sum(-1), d32.field_rate(psi), rtol=1e-9)
+    b32 = d32.reference_amplitudes()
+    assert torch.equal(b32[bid], b32[ask])
+
+    # ---- diagnostics, state dict, options
+    marks, dt = random_stream(3, 48, seed=62)
+    dec.reset_stats(); dec.collect_stats = True
+    with torch.no_grad():
+        states_of(model, marks, dt)
+    dec.collect_stats = False
+    summ = dec.stats_summary()
+    assert summ["sorter"] == "sides" and summ["mode_parity"] == [int(v) for v in par0]
+    assert (summ["channel_modes"], summ["background_modes"]) == (18, 18) and len(summ["memories"]) == 36
+    assert 0.0 <= summ["odd_energy_out_share"] <= 1.0
+    fr.reset_stats(); fr.collect_stats = True
+    with torch.no_grad():
+        fr.get_states_and_event_left_states(marks, torch.cumsum(dt, 1), gaps=dt)
+    fr.collect_stats = False
+    assert fr.stats_summary()["sorter"] == "free" and "mode_parity" not in fr.stats_summary()
+    twin = make_model(seed=99, **opts, **SIDES)
+    twin.load_state_dict(model.state_dict())
+    assert torch.allclose(twin.decoder.frame(), Q, rtol=0.0, atol=1e-12)
+    assert torch.allclose(twin.decoder.reference_amplitudes(), beta, rtol=1e-10, atol=1e-15)
+    explicit = make_model(seed=61, **opts, **SIDES, mimic2_type_pairs=[list(p) for p in pairs]).decoder
+    assert torch.equal(explicit.pair_bid, d0.pair_bid) and torch.equal(explicit.frame_raw, d0.frame_raw)
+    # a configuration written before the option existed keeps the free sorter and its parameters
+    assert tuple(free.frame_raw.shape) == (K, 18) and tuple(free.ref_raw.shape) == (K,)
+    assert not any("pair_" in k or "mode_parity" in k for k in make_model(seed=61, **opts).state_dict())
+    for bad in (dict(mimic2_bg_centre=True, **SIDES),                                       # no reference amplitude
+                dict(**opts, **SIDES, mimic2_memories=[10.0 ** (-k / 3.0) for k in range(17)]),   # 34 even modes: no room for b
+                dict(**opts, mimic2_sorter="pairs")):
+        try:
+            make_model(seed=61, **bad)
+            raise AssertionError(f"accepted {sorted(bad)}")
+        except ValueError:
+            pass
+
+
+def test_click_rule_sides():
+    """Every check of test_click_rule for the sorter "sides" (mimic5): the
+    factor against the operators, one step of the trajectory rule against the
+    master equation, scan against loop, carry, centred jumps, likelihood,
+    gradients to every parameter."""
+    test_click_rule(**SIDES)
+
+
+def test_click_rule_in_the_sampler_sides():
+    """Every check of test_click_rule_in_the_sampler for the sorter "sides"
+    (mimic5): rollouts by Ogata thinning scored by the likelihood code."""
+    test_click_rule_in_the_sampler(**SIDES)
+
+
+def test_mimic5_name():
+    """train.py: --decoder-type mimic5 is mimic3 (centred jumps, reference
+    amplitude, click) with the sorter "sides".  The configuration keeps
+    decoder_type mimic2, so a checkpoint loads through the same factory."""
+    from volume_set_mtpp.models.mimic2_decoder import side_pairs
+    from volume_set_mtpp.training.data_loader import _fixed_bfnx_event_names
+    from volume_set_mtpp.training.train import build_parser, resolve_decoder_defaults
+
+    def parse(*argv):
+        a = build_parser().parse_args(list(argv))
+        filled = resolve_decoder_defaults(a)
+        resolve_decoder_defaults(a)                   # a second call changes nothing
+        click = bool(a.mimic2_reference) and not bool(a.mimic2_no_backaction)
+        return a, filled, click
+
+    a, filled, click = parse("--decoder-type", "mimic5")
+    assert (a.decoder_type, a.model_name, a.mimic2_sorter) == ("mimic2", "mimic5", "sides")
+    assert a.mimic2_bg_centre and a.mimic2_reference and click
+    assert (a.compensator, a.count_untyped) == ("closed", True) and set(filled) >= {"compensator", "count_untyped"}
+    b, _, click_b = parse("--decoder-type", "mimic2", "--mimic2-bg-centre", "--mimic2-reference", "--mimic2-sorter", "sides")
+    assert (b.decoder_type, b.model_name, click_b) == ("mimic2", "mimic5", True)
+    # mimic3 keeps its name and the free sorter; the sorter alone does not make mimic5
+    c, _, _ = parse("--decoder-type", "mimic3")
+    assert (c.model_name, c.mimic2_sorter) == ("mimic3", "free")
+    d, _, _ = parse("--decoder-type", "mimic2", "--mimic2-bg-centre", "--mimic2-reference", "--mimic2-sorter", "sides",
+                    "--mimic2-no-backaction")
+    assert (d.model_name, d.mimic2_sorter) == ("mimic2", "sides")
+    for argv in (("--decoder-type", "mimic3", "--mimic2-sorter", "sides"),
+                 ("--decoder-type", "mimic5", "--mimic2-no-backaction"),
+                 ("--decoder-type", "mimic2", "--mimic2-sorter", "sides")):
+        try:
+            parse(*argv)
+            raise AssertionError(f"accepted {argv}")
+        except SystemExit:
+            pass
+    # the decoder that the factory builds from the configuration of mimic5
+    pairs = [list(p) for p in side_pairs(_fixed_bfnx_event_names(K))]
+    model = make_model(seed=3, decoder_type=a.decoder_type, model_name=a.model_name,
+                       mimic2_bg_centre=bool(a.mimic2_bg_centre), mimic2_reference=bool(a.mimic2_reference),
+                       mimic2_backaction=click, mimic2_sorter=a.mimic2_sorter, mimic2_type_pairs=pairs)
+    dec = model.decoder
+    assert dec.bg_centre and dec.reference and dec.backaction and dec.sorter == "sides" and dec.n == 36
+    marks, dt = random_stream(2, 49, seed=5)
+    batch = {"input_times": dt[:, :48], "input_marks": marks[:, :48],
+             "target_time": dt[:, 48], "target_marks": marks[:, 48]}
+    with torch.no_grad():
+        loss, _ = model.compute_loss(batch, torch.device("cpu"))
+    assert bool(torch.isfinite(loss))
+
+
 TESTS = [test_rate_law, test_closed_compensator, test_scan_matches_loop_and_carry, test_left_limits,
          test_loss_is_the_point_process_likelihood, test_gradients, test_gaps_need_their_own_precision,
          test_sampler_matches_likelihood, test_ogata_thinning_matches_inversion, test_sampler_scale_and_groups,
          test_streaming_evaluator_closed_form, test_train_defaults, test_centred_background,
          test_centred_rule_in_the_sampler, test_reference_amplitude, test_reference_amplitude_in_the_sampler,
-         test_click_rule, test_click_rule_in_the_sampler, test_mimic3_name]
+         test_click_rule, test_click_rule_in_the_sampler, test_mimic3_name,
+         test_sides_sorter, test_click_rule_sides, test_click_rule_in_the_sampler_sides, test_mimic5_name]
 
 if __name__ == "__main__":
     for t in TESTS:

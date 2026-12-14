@@ -512,6 +512,353 @@ CLOSED_SAMPLER = "thinning"
 FIELD_TRACE: Optional[Dict[str, object]] = None
 
 
+def simulate_stream_mimic4(model, batch, device, n_seq: int, seed: int, duration: float,
+                           init_packed=None, burn_in: float = 0.0, groups: int = 1,
+                           method: Optional[str] = None, chunk: int = 8
+                           ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Exact sampling for mimic4 (one emitter and one detector per type) by
+    Ogata's thinning.
+
+    The total rate of this decoder can rise inside a gap (the reference of an
+    emitter moves its ground amplitude between arrivals), so the rate at the
+    current elapsed time is not a bound.  The decoder gives the supremum of
+    every emitter's rate over the rest of its path without a click
+    (local_rate_bound); their sum dominates the rate until the next arrival
+    and falls as the path is walked.  Per round each sequence draws `chunk`
+    consecutive proposal times at that bound, the rate is evaluated at all of
+    them, and the first accepted proposal is the next arrival; a sequence
+    with no acceptance continues from its last proposal with the bound there.
+
+    kappa (model._sim_rate_k) is the clock of the emitters for the length of
+    the rollout: their rates and their decay both run kappa times faster, so
+    the sampled system is the decoder's own with another time unit.  The
+    backbone reads the gaps as they are.
+
+    Same contract as simulate_stream_closed, which hands over to this
+    function.
+    """
+    dec = model.decoder
+    method = method or CLOSED_SAMPLER
+    if method != "thinning":
+        raise ValueError("mimic4 is sampled by Ogata thinning (--closed-sampler thinning)")
+    if duration <= 0:
+        raise ValueError("exact sampling runs in fixed-duration mode (--rollout-duration > 0)")
+    torch.manual_seed(seed)
+    kappa = float(getattr(model, "_sim_rate_k", 1.0))
+    nf = int(dec.n)
+    clock_before = dec.clock
+    with torch.no_grad():
+        if init_packed is not None:
+            n = min(n_seq, init_packed.shape[0])
+            carry = init_packed[:n].to(device).clone()
+        else:
+            n = min(n_seq, batch["input_marks"].shape[0])
+            marks0 = batch["input_marks"][:n].float().to(device)
+            dts0 = batch["input_times"][:n].float().clamp_min(0.0).to(device)
+            carry = _observed_states(dec, marks0, dts0)[:, -1]      # real history: on the clock of the data
+        groups = int(groups)
+        if groups < 1 or n % groups != 0:
+            raise ValueError(f"{n} sequences cannot be split into {groups} equal groups")
+        K = int(model.num_channels)
+        f64 = torch.float32 if device.type == "mps" else torch.float64
+        LH = int(dec.num_layers) * int(dec.recurrent_hidden_size)
+        if carry.shape[-1] == LH + nf:
+            pad = carry.new_zeros(n, (int(dec.num_layers) - 1) * int(dec.recurrent_hidden_size))
+            carry = torch.cat([carry[:, :LH], pad, carry[:, -nf:]], dim=1)
+        try:
+            dec.clock = kappa
+            P = dec._params(f64)
+            ref_rate, ell_plus = dec.rate_bounds()                  # with the clock
+            cum = torch.zeros(n, device=device, dtype=f64)      # time of the last arrival
+            tau0 = torch.zeros(n, device=device, dtype=f64)
+            horizon = float(burn_in) + float(duration)
+            done = torch.zeros(n, dtype=torch.bool, device=device)
+            n_events = torch.zeros(n, dtype=torch.long, device=device)
+            ev_seq, ev_dt, ev_k = [], [], []
+            iters = n_prop = n_acc = rounds = 0
+            max_rate = max_ratio = 0.0
+            stored = torch.zeros(n, device=device, dtype=f64)   # stored arrivals (N7) added by recorded arrivals
+            while not bool(done.all()):
+                iters += 1
+                th0 = carry[:, -nf:].to(f64)
+                c0, x0 = torch.cos(th0), torch.sin(th0)
+                u = torch.zeros(n, device=device, dtype=f64)
+                left = th0.clone()
+                hit = torch.zeros(n, dtype=torch.bool, device=device)
+                tau = tau0.clone()
+                pend = (~done).clone()
+                while bool(pend.any()):
+                    rows = pend.nonzero(as_tuple=True)[0]
+                    cr, xr = c0[rows], x0[rows]
+                    cc, xx = dec._flow(cr, xr, tau[rows], P)
+                    lam_star = dec.local_rate_bound(cc, xx, P)                               # bound for the rest of the gap
+                    e = torch.empty(rows.numel(), chunk, device=device, dtype=f64).exponential_(1.0)
+                    t_c = tau[rows].unsqueeze(1) + (e / lam_star.unsqueeze(1)).cumsum(dim=1)  # [m, chunk]
+                    c_c, x_c = dec._flow(cr.unsqueeze(1), xr.unsqueeze(1), t_c, P)            # [m, chunk, K]
+                    ratio = dec._rates_cx(c_c, x_c, P).sum(dim=-1) / lam_star.unsqueeze(1)    # <= 1
+                    max_ratio = max(max_ratio, float(ratio.max()))
+                    acc = torch.rand(rows.numel(), chunk, device=device, dtype=f64) <= ratio
+                    h = acc.any(dim=1)
+                    first = acc.to(torch.uint8).argmax(dim=1)                                 # first accepted proposal
+                    am = torch.arange(rows.numel(), device=device)
+                    u[rows[h]] = t_c[am, first][h]
+                    left[rows[h]] = torch.atan2(x_c[am, first], c_c[am, first])[h]
+                    hit[rows[h]] = True
+                    n_prop += int(torch.where(h, first + 1, torch.full_like(first, chunk)).sum())
+                    n_acc += int(h.sum())
+                    tau[rows] = torch.where(h, tau[rows], t_c[:, -1])                         # no hit: on to the last proposal
+                    over = ~h & (cum[rows] + tau[rows] >= horizon)                            # ran out of time, no arrival
+                    done[rows[over]] = True
+                    pend[rows[h | over]] = False
+                    rounds += 1
+                if bool(hit.any()):
+                    rel = dec.field_type_rates(left)                                # [n, K]
+                    idx = torch.multinomial((rel / rel.sum(dim=-1, keepdim=True)).float().clamp_min(1e-30), 1).squeeze(1)
+                    new_set = torch.zeros(n, K, device=device)
+                    new_set.scatter_(1, idx.unsqueeze(1), 1.0)
+                    cum_new = cum + u
+                    rec = hit & (cum_new > burn_in)             # arrivals of the measured window
+                    packed_new, _ = _carry_step(dec, carry, new_set,
+                                                torch.where(hit, u, torch.ones_like(u)).to(carry.dtype))
+                    th_new = packed_new[:, -nf:].to(f64)
+                    stored += (dec.stored_arrivals(th_new) - dec.stored_arrivals(left)) * rec.to(f64)
+                    max_rate = max(max_rate, float(dec.field_rate(th_new)[hit].max()))
+                    carry = torch.where(hit.unsqueeze(1), packed_new, carry)
+                    cum = torch.where(hit, cum_new, cum)
+                    n_events += rec.long()
+                    sel = rec.nonzero(as_tuple=True)[0]
+                    if sel.numel() > 0:
+                        # stored as time since the end of the burn-in
+                        ev_seq.append(sel.cpu()); ev_dt.append((cum_new[sel] - burn_in).double().cpu())
+                        ev_k.append(idx[sel].cpu())
+                done = done | (cum >= horizon) | (n_events >= EXACT_EVENT_CAP)
+                if iters % 50 == 0:                             # about one expected acceptance per round
+                    chunk = int(min(64, max(4, math.ceil(n_prop / max(n_acc, 1)))))
+        finally:
+            dec.clock = clock_before
+    if max_ratio > 1.0 + 1e-9:
+        raise RuntimeError(f"rate exceeded its bound (max lambda / bound = {max_ratio:.12f}); "
+                           "local_rate_bound does not dominate the rate of this decoder")
+    seq_all = torch.cat(ev_seq).numpy() if ev_seq else np.zeros(0, dtype=np.int64)
+    t_all = torch.cat(ev_dt).numpy() if ev_dt else np.zeros(0)  # arrival times in the measured window
+    k_all = torch.cat(ev_k).numpy() if ev_k else np.zeros(0, dtype=np.int64)
+    counts = np.bincount(seq_all, minlength=n)
+    S = int(counts.max()) + 1                                  # one padding column at least in every row
+    marks = np.zeros((n, S, K), dtype=bool)
+    t_arr = np.full((n, S), np.nan)
+    order = np.argsort(seq_all, kind="stable")                 # keeps time order within a sequence
+    pos = np.concatenate([np.arange(c) for c in counts]) if len(seq_all) else np.zeros(0, dtype=np.int64)
+    marks[seq_all[order], pos, k_all[order]] = True
+    t_arr[seq_all[order], pos] = t_all[order]
+    dt_arr = np.diff(t_arr, axis=1, prepend=0.0)               # first gap counts from the window start
+    dt_arr[np.isnan(dt_arr)] = 4.0 * float(duration) + 1.0     # padding: beyond the horizon
+    stored = stored.cpu().numpy()
+
+    def rows_stats(lo: int, hi: int) -> Dict[str, object]:
+        """Statistics of the sequences lo .. hi - 1."""
+        t_g = t_all[(seq_all >= lo) & (seq_all < hi)]
+        in_win = t_g <= duration
+        n_first = int((in_win & (t_g <= 0.5 * duration)).sum())
+        n_second = int(in_win.sum()) - n_first
+        n_branch = float(stored[lo:hi].sum()) / max(len(t_g), 1)
+        return {"gaps_over_200_proposals": 0, "arrivals": int(len(t_g)), "n_seq": int(hi - lo),
+                "rate": float(in_win.sum()) / max((hi - lo) * float(duration), 1e-9),
+                "first_half_over_second_half": (n_first / n_second) if n_second > 0 else float("nan"),
+                # stored arrivals one arrival adds, and the stationary rate it implies with the reference rate
+                "sim_n_branch": n_branch,
+                "sim_stationary_rate": (float(ref_rate) / (1.0 - n_branch)) if n_branch < 1 else float("inf")}
+
+    stats = {"sampler": "ogata-thinning-emitter-bound", "model": "mimic4", "clock": kappa,
+             "lam_star": float(ell_plus), "ceiling": float(ell_plus),
+             "accept_rate": n_acc / max(n_prop, 1), "iterations": iters, "final_chunk": chunk,
+             "max_rate_over_ceiling": max_rate / float(ell_plus), "max_rate": max_rate,
+             "dark_rate": float(ref_rate), "burn_in": float(burn_in),
+             "sequences_at_event_cap": int((n_events >= EXACT_EVENT_CAP).sum()),
+             "max_rate_over_local_bound": max_ratio, "proposals_per_arrival": n_prop / max(n_acc, 1),
+             "thinning_rounds_per_step": rounds / max(iters, 1)}
+    stats.update(rows_stats(0, n))
+    LAST_THINNING_STATS.clear(); LAST_THINNING_STATS.update(stats)
+    print("THINNING_EXACT " + json.dumps(stats), flush=True)
+    LAST_THINNING_GROUP_STATS.clear()
+    if groups > 1:
+        per = n // groups
+        for g in range(groups):
+            LAST_THINNING_GROUP_STATS.append(rows_stats(g * per, (g + 1) * per))
+            print(f"THINNING_EXACT_GROUP {g} " + json.dumps(LAST_THINNING_GROUP_STATS[-1]), flush=True)
+    return marks, dt_arr, np.cumsum(dt_arr, axis=1)
+
+
+def simulate_stream_mimic6(model, batch, device, n_seq: int, seed: int, duration: float,
+                           init_packed=None, burn_in: float = 0.0, groups: int = 1,
+                           method: Optional[str] = None, chunk: int = 8
+                           ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Exact sampling for mimic6 (colour = type, a prism, one reference per
+    colour) by Ogata's thinning.
+
+    The references of this decoder move the ground amplitude between
+    arrivals, so its total rate can rise inside a gap and the rate at the
+    current elapsed time is not a bound.  The decoder gives a bound of the
+    rate over a window ahead (thinning_window: the largest value the rate can
+    take while every component of the field lies between its value now and
+    its value at the end of the window).  Per round each sequence draws
+    `chunk` consecutive proposal times at that bound; proposals inside the
+    window are thinned, the first accepted one is the next arrival, and a
+    sequence with no acceptance continues from its last proposal or from the
+    end of the window, whichever comes first, with a new window there.
+
+    kappa (model._sim_rate_k) multiplies the rates, i.e. the gain, as in
+    mimic3; the field moves as trained.
+
+    Same contract as simulate_stream_closed, which hands over to this
+    function.
+    """
+    dec = model.decoder
+    method = method or CLOSED_SAMPLER
+    if method != "thinning":
+        raise ValueError("mimic6 is sampled by Ogata thinning (--closed-sampler thinning)")
+    if duration <= 0:
+        raise ValueError("exact sampling runs in fixed-duration mode (--rollout-duration > 0)")
+    torch.manual_seed(seed)
+    kappa = float(getattr(model, "_sim_rate_k", 1.0))
+    nf = int(dec.n)
+    with torch.no_grad():
+        if init_packed is not None:
+            n = min(n_seq, init_packed.shape[0])
+            carry = init_packed[:n].to(device).clone()
+        else:
+            n = min(n_seq, batch["input_marks"].shape[0])
+            marks0 = batch["input_marks"][:n].float().to(device)
+            dts0 = batch["input_times"][:n].float().clamp_min(0.0).to(device)
+            carry = _observed_states(dec, marks0, dts0)[:, -1]
+        groups = int(groups)
+        if groups < 1 or n % groups != 0:
+            raise ValueError(f"{n} sequences cannot be split into {groups} equal groups")
+        K = int(model.num_channels)
+        f64 = torch.float32 if device.type == "mps" else torch.float64
+        LH = int(dec.num_layers) * int(dec.recurrent_hidden_size)
+        if carry.shape[-1] == LH + nf:
+            pad = carry.new_zeros(n, (int(dec.num_layers) - 1) * int(dec.recurrent_hidden_size))
+            carry = torch.cat([carry[:, :LH], pad, carry[:, -nf:]], dim=1)
+        C = dec._consts(f64, device)
+        gk = float(dec.gain()) * kappa                      # the gain of the rollout
+        ref_rate = gk * float(C.B)
+        ell_plus = kappa * float(dec.rate_bounds()[1])
+        one = torch.ones(n, device=device, dtype=f64)
+        cum = torch.zeros(n, device=device, dtype=f64)      # time of the last arrival
+        horizon = float(burn_in) + float(duration)
+        done = torch.zeros(n, dtype=torch.bool, device=device)
+        n_events = torch.zeros(n, dtype=torch.long, device=device)
+        ev_seq, ev_dt, ev_k = [], [], []
+        iters = n_prop = n_acc = rounds = 0
+        max_rate = max_ratio = 0.0
+        stored = torch.zeros(n, device=device, dtype=f64)   # stored arrivals (C8) added by recorded arrivals
+        while not bool(done.all()):
+            iters += 1
+            psi0 = dec._shape(carry[:, -nf:]).to(f64)       # [n, K, M], ground amplitude 1
+            u = torch.zeros(n, device=device, dtype=f64)
+            hit = torch.zeros(n, dtype=torch.bool, device=device)
+            tau = torch.zeros(n, device=device, dtype=f64)
+            pend = (~done).clone()
+            while bool(pend.any()):
+                rows = pend.nonzero(as_tuple=True)[0]
+                p0, t0 = psi0[rows], tau[rows]
+                h, lam_star = dec.thinning_window(p0, t0, gk, C)                         # window and its bound
+                e = torch.empty(rows.numel(), chunk, device=device, dtype=f64).exponential_(1.0)
+                t_c = t0.unsqueeze(1) + (e / lam_star.unsqueeze(1)).cumsum(dim=1)        # [m, chunk]
+                inside = t_c <= (t0 + h).unsqueeze(1)
+                g_c, p_c = dec._flow(p0.unsqueeze(1), t_c, C)                            # [m, chunk], [m, chunk, K, M]
+                ratio = gk * dec._rates_g(g_c, p_c, C).sum(dim=-1) / lam_star.unsqueeze(1)   # <= 1 inside the window
+                if bool(inside.any()):
+                    max_ratio = max(max_ratio, float(ratio[inside].max()))
+                acc = inside & (torch.rand(rows.numel(), chunk, device=device, dtype=f64) <= ratio)
+                hh = acc.any(dim=1)
+                first = acc.to(torch.uint8).argmax(dim=1)                                # first accepted proposal
+                am = torch.arange(rows.numel(), device=device)
+                u[rows[hh]] = t_c[am, first][hh]
+                hit[rows[hh]] = True
+                n_prop += int(torch.where(hh, first + 1, inside.sum(dim=1)).sum())
+                n_acc += int(hh.sum())
+                tau[rows] = torch.where(hh, tau[rows], torch.minimum(t_c[:, -1], t0 + h))
+                over = ~hh & (cum[rows] + tau[rows] >= horizon)                          # ran out of time, no arrival
+                done[rows[over]] = True
+                pend[rows[hh | over]] = False
+                rounds += 1
+            if bool(hit.any()):
+                g_u, p_u = dec._flow(psi0, u, C)                                # the state the arrival finds
+                rel = dec._rates_g(g_u, p_u, C)                                 # [n, K]
+                idx = torch.multinomial((rel / rel.sum(dim=-1, keepdim=True)).float().clamp_min(1e-30), 1).squeeze(1)
+                new_set = torch.zeros(n, K, device=device)
+                new_set.scatter_(1, idx.unsqueeze(1), 1.0)
+                cum_new = cum + u
+                rec = hit & (cum_new > burn_in)             # arrivals of the measured window
+                packed_new, _ = _carry_step(dec, carry, new_set,
+                                            torch.where(hit, u, torch.ones_like(u)).to(carry.dtype))
+                psi_new = dec._shape(packed_new[:, -nf:]).to(f64)
+                stored += gk * (dec._stored(one, psi_new, C) - dec._stored(g_u, p_u, C)) * rec.to(f64)
+                max_rate = max(max_rate, float((gk * dec._rates_g(one, psi_new, C).sum(dim=-1))[hit].max()))
+                carry = torch.where(hit.unsqueeze(1), packed_new, carry)
+                cum = torch.where(hit, cum_new, cum)
+                n_events += rec.long()
+                sel = rec.nonzero(as_tuple=True)[0]
+                if sel.numel() > 0:
+                    # stored as time since the end of the burn-in
+                    ev_seq.append(sel.cpu()); ev_dt.append((cum_new[sel] - burn_in).double().cpu())
+                    ev_k.append(idx[sel].cpu())
+            done = done | (cum >= horizon) | (n_events >= EXACT_EVENT_CAP)
+            if iters % 50 == 0:                             # room for the proposals a window expects
+                chunk = int(min(64, max(8, math.ceil(2.0 * n_prop / max(rounds, 1)))))
+    if max_ratio > 1.0 + 1e-9:
+        raise RuntimeError(f"rate exceeded its bound (max lambda / bound = {max_ratio:.12f}); "
+                           "thinning_window does not dominate the rate of this decoder")
+    seq_all = torch.cat(ev_seq).numpy() if ev_seq else np.zeros(0, dtype=np.int64)
+    t_all = torch.cat(ev_dt).numpy() if ev_dt else np.zeros(0)  # arrival times in the measured window
+    k_all = torch.cat(ev_k).numpy() if ev_k else np.zeros(0, dtype=np.int64)
+    counts = np.bincount(seq_all, minlength=n)
+    S = int(counts.max()) + 1                                  # one padding column at least in every row
+    marks = np.zeros((n, S, K), dtype=bool)
+    t_arr = np.full((n, S), np.nan)
+    order = np.argsort(seq_all, kind="stable")                 # keeps time order within a sequence
+    pos = np.concatenate([np.arange(c) for c in counts]) if len(seq_all) else np.zeros(0, dtype=np.int64)
+    marks[seq_all[order], pos, k_all[order]] = True
+    t_arr[seq_all[order], pos] = t_all[order]
+    dt_arr = np.diff(t_arr, axis=1, prepend=0.0)               # first gap counts from the window start
+    dt_arr[np.isnan(dt_arr)] = 4.0 * float(duration) + 1.0     # padding: beyond the horizon
+    stored = stored.cpu().numpy()
+
+    def rows_stats(lo: int, hi: int) -> Dict[str, object]:
+        """Statistics of the sequences lo .. hi - 1."""
+        t_g = t_all[(seq_all >= lo) & (seq_all < hi)]
+        in_win = t_g <= duration
+        n_first = int((in_win & (t_g <= 0.5 * duration)).sum())
+        n_second = int(in_win.sum()) - n_first
+        n_branch = float(stored[lo:hi].sum()) / max(len(t_g), 1)
+        return {"gaps_over_200_proposals": 0, "arrivals": int(len(t_g)), "n_seq": int(hi - lo),
+                "rate": float(in_win.sum()) / max((hi - lo) * float(duration), 1e-9),
+                "first_half_over_second_half": (n_first / n_second) if n_second > 0 else float("nan"),
+                # stored arrivals one arrival adds, and the stationary rate it implies with the reference rate
+                "sim_n_branch": n_branch,
+                "sim_stationary_rate": (float(ref_rate) / (1.0 - n_branch)) if n_branch < 1 else float("inf")}
+
+    stats = {"sampler": "ogata-thinning-window-bound", "model": "mimic6", "kappa": kappa,
+             "lam_star": float(ell_plus), "ceiling": float(ell_plus),
+             "accept_rate": n_acc / max(n_prop, 1), "iterations": iters, "final_chunk": chunk,
+             "max_rate_over_ceiling": max_rate / float(ell_plus), "max_rate": max_rate,
+             "dark_rate": float(ref_rate), "burn_in": float(burn_in),
+             "sequences_at_event_cap": int((n_events >= EXACT_EVENT_CAP).sum()),
+             "max_rate_over_local_bound": max_ratio, "proposals_per_arrival": n_prop / max(n_acc, 1),
+             "thinning_rounds_per_step": rounds / max(iters, 1)}
+    stats.update(rows_stats(0, n))
+    LAST_THINNING_STATS.clear(); LAST_THINNING_STATS.update(stats)
+    print("THINNING_EXACT " + json.dumps(stats), flush=True)
+    LAST_THINNING_GROUP_STATS.clear()
+    if groups > 1:
+        per = n // groups
+        for g in range(groups):
+            LAST_THINNING_GROUP_STATS.append(rows_stats(g * per, (g + 1) * per))
+            print(f"THINNING_EXACT_GROUP {g} " + json.dumps(LAST_THINNING_GROUP_STATS[-1]), flush=True)
+    return marks, dt_arr, np.cumsum(dt_arr, axis=1)
+
+
 def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration: float,
                            init_packed=None, burn_in: float = 0.0, groups: int = 1,
                            method: Optional[str] = None, chunk: int = 8
@@ -543,6 +890,14 @@ def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration
     LAST_THINNING_GROUP_STATS, and the same three padded arrays returned.
     """
     dec = model.decoder
+    if getattr(dec, "is_mimic4", False):
+        # one emitter per type: its own thinning bound and its own meaning of kappa
+        return simulate_stream_mimic4(model, batch, device, n_seq, seed, duration, init_packed=init_packed,
+                                      burn_in=burn_in, groups=groups, method=method, chunk=chunk)
+    if getattr(dec, "is_mimic6", False):
+        # colour = type: a reference per colour, so the rate can rise inside a gap (a bound over a window)
+        return simulate_stream_mimic6(model, batch, device, n_seq, seed, duration, init_packed=init_packed,
+                                      burn_in=burn_in, groups=groups, method=method, chunk=chunk)
     method = method or CLOSED_SAMPLER
     if method not in ("inversion", "thinning"):
         raise ValueError(f"closed-form sampler must be 'inversion' or 'thinning', got {method!r}")
@@ -694,6 +1049,9 @@ def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration
         if getattr(dec, "backaction", False):
             # factor of the click at each arrival (M6h); `jump` is then right - factor * left
             FIELD_TRACE["factor"] = torch.cat(ev_fac).numpy() if ev_fac else np.zeros(0)
+        if getattr(dec, "sorter", "free") == "sides":
+            # mimic5: +1 for a mode that is even under the exchange of bid and ask, -1 for an odd one
+            FIELD_TRACE["parity"] = dec.mode_parity.double().cpu().numpy()
 
     def rows_stats(lo: int, hi: int) -> Dict[str, object]:
         """Statistics of the sequences lo .. hi - 1."""
@@ -1840,8 +2198,9 @@ def main():
                                    tol=args.calibrate_final_tol, sim_fn=cal_fn)
     group_stats = []
     if args.field_trace:
-        if not getattr(model.decoder, "closed_compensator", False) or args.sampler != "thinning-exact":
-            raise SystemExit("--field-trace needs a mimic2 checkpoint and --sampler thinning-exact")
+        if (not getattr(model.decoder, "closed_compensator", False) or args.sampler != "thinning-exact"
+                or getattr(model.decoder, "is_mimic4", False) or getattr(model.decoder, "is_mimic6", False)):
+            raise SystemExit("--field-trace needs a mimic2 / mimic3 checkpoint and --sampler thinning-exact")
         FIELD_TRACE = {}
     if args.sampler == "thinning-exact" and batched:
         # Several rollout seeds in one batch: block j of rows starts from the

@@ -27,7 +27,7 @@ except ImportError:
 
 from volume_set_mtpp.models.volume_set_mtpp import VolumeSetMTPP, create_volume_set_mtpp
 from volume_set_mtpp.training.data_loader import (
-    create_bfnx_dataloaders, ZoneStreamLoader, scored_type_fraction)
+    create_bfnx_dataloaders, ZoneStreamLoader, scored_type_fraction, scored_type_counts)
 
 
 def get_device(device_type: str = 'auto') -> torch.device:
@@ -325,31 +325,53 @@ INTF_DEFAULTS = {'compensator': 'quadrature', 'count_untyped': True, 'ss2p2_wnor
 BASE_DEFAULTS = {'compensator': 'endpoint', 'count_untyped': False, 'ss2p2_wnorm_cap': 6.0}
 # mimic2: the compensator is the decoder's closed form; the cap argument is unused.
 MIMIC2_DEFAULTS = {'compensator': 'closed', 'count_untyped': True, 'ss2p2_wnorm_cap': 6.0}
-DECODER_DEFAULTS = {'ss2p2i': INTF_DEFAULTS, 'mimic2': MIMIC2_DEFAULTS}
+# mimic4 (the user's name, 2026-12-05): one emitter and one detector per event type
+# (mimic4_decoder.py).  A decoder of its own: decoder_type = model_name = 'mimic4'.  Like
+# mimic2 its compensator is a closed form and every arrival is scored.
+# mimic6 (the user's name, 2026-12-14): colour = type, one light of 68 colours behind a prism
+# (mimic6_decoder.py).  A decoder of its own: decoder_type = model_name = 'mimic6'; closed-form
+# compensator, every arrival scored.
+DECODER_DEFAULTS = {'ss2p2i': INTF_DEFAULTS, 'mimic2': MIMIC2_DEFAULTS, 'mimic4': MIMIC2_DEFAULTS,
+                    'mimic6': MIMIC2_DEFAULTS}
 # mimic3 (the user's name, 2026-12-03): the mimic2 decoder with centred jumps in every mode
 # (M6c), the reference amplitude in the type rates (M3h) and the state after a click of
 # homodyne counting (M6h).  It is a name for one setting of that decoder: the configuration
 # stores decoder_type = 'mimic2' with the options on, and model_name = 'mimic3', so every
 # script that loads a checkpoint works unchanged.
-MODEL_ALIASES = {'mimic3': ('mimic2', {'mimic2_bg_centre': True, 'mimic2_reference': True})}
+# mimic5 (the user's name, 2026-12-11): mimic3 with the sorter tied to the two sides of the
+# book (S1-S4 of mimic2_decoder.py): every mode even or odd under the exchange of bid and ask,
+# an even and an odd mode per memory (twice the modes), one reference amplitude per bid / ask
+# pair.  Stored as decoder_type = 'mimic2' with the options on, mimic2_sorter = 'sides' and
+# model_name = 'mimic5'.
+MODEL_ALIASES = {'mimic3': ('mimic2', {'mimic2_bg_centre': True, 'mimic2_reference': True}),
+                 'mimic5': ('mimic2', {'mimic2_bg_centre': True, 'mimic2_reference': True,
+                                       'mimic2_sorter': 'sides'})}
 
 
 def resolve_model_name(args):
-    """Resolve a model name given as --decoder-type (mimic3) to its decoder and options, and
-    set args.model_name.  mimic2 with the three options of mimic3 on is named mimic3 as well.
-    Calling it again changes nothing."""
+    """Resolve a model name given as --decoder-type (mimic3, mimic5) to its decoder and
+    options, and set args.model_name.  mimic2 with the three options of mimic3 on is named
+    mimic3 as well, and mimic5 when the sorter is 'sides' too.  Calling it again changes
+    nothing."""
     name = args.decoder_type
     if name in MODEL_ALIASES:
         if getattr(args, 'mimic2_no_backaction', False):
             raise SystemExit(f'--decoder-type {name} applies the click (M6h); '
                              '--mimic2-no-backaction contradicts it')
+        if name == 'mimic3' and getattr(args, 'mimic2_sorter', 'free') == 'sides':
+            raise SystemExit("--decoder-type mimic3 has the free sorter; with --mimic2-sorter sides "
+                             "the model is mimic5 (--decoder-type mimic5)")
         args.decoder_type, options = MODEL_ALIASES[name]
         for key, value in options.items():
             setattr(args, key, value)
+    sides = getattr(args, 'mimic2_sorter', 'free') == 'sides'
+    if args.decoder_type == 'mimic2' and sides and not getattr(args, 'mimic2_reference', False):
+        raise SystemExit('--mimic2-sorter sides needs --mimic2-reference: a bid / ask pair of '
+                         'detectors shares one reference amplitude')
     if (args.decoder_type == 'mimic2' and getattr(args, 'mimic2_bg_centre', False)
             and getattr(args, 'mimic2_reference', False)
             and not getattr(args, 'mimic2_no_backaction', False)):
-        name = 'mimic3'
+        name = 'mimic5' if sides else 'mimic3'
     args.model_name = name
     return name
 
@@ -366,7 +388,7 @@ def resolve_decoder_defaults(args):
 
     Returns the names of the arguments that were filled.
     """
-    resolve_model_name(args)      # mimic3 -> the mimic2 decoder with its three options
+    resolve_model_name(args)      # mimic3, mimic5 -> the mimic2 decoder with their options
     # mimic2: its closed-form compensator and every arrival
     table = dict(DECODER_DEFAULTS.get(args.decoder_type, BASE_DEFAULTS))
     if getattr(args, 'mc_compensator', False):
@@ -562,8 +584,43 @@ def build_parser():
     parser.add_argument('--mimic2-no-backaction', action='store_true',
                         help='--decoder-type mimic2 --mimic2-reference: leave the field in place at an '
                              'arrival and add the jump only (the rule before M6h), for comparisons')
+    parser.add_argument('--mimic2-sorter', choices=['free', 'sides'], default='free',
+                        help='--decoder-type mimic2 --mimic2-reference: free = a free orthonormal frame Q '
+                             '[K, n] (mimic2, mimic3); sides = the frame tied to the two sides of the '
+                             'book (mimic5): every mode even or odd under the exchange of bid and ask, '
+                             'an even and an odd mode per memory given (twice the modes), one reference '
+                             'amplitude per bid / ask pair')
+    parser.add_argument('--mimic4-memory-range', type=str, default='1e-6,100',
+                        help='--decoder-type mimic4: smallest and largest memory of an emitter, seconds '
+                             '(each emitter learns its own memory inside this range)')
+    parser.add_argument('--mimic4-memory-start', type=float, default=0.0,
+                        help='--decoder-type mimic4: memory every emitter starts from, seconds; 0 (default) = '
+                             'the mean time between two arrivals of its type on the training split')
+    parser.add_argument('--mimic4-branch-table', type=float, default=0.1,
+                        help='--decoder-type mimic4: starting branching ratio of the kicks of the table a')
+    parser.add_argument('--mimic4-branch-network', type=float, default=0.3,
+                        help='--decoder-type mimic4: starting branching ratio of the kicks sized by the backbone')
+    parser.add_argument('--mimic4-time-quantum', type=float, default=1e-6,
+                        help='--decoder-type mimic4: clock tick of the feed in seconds; observed gaps '
+                             'are rounded to it (0 = off)')
     parser.add_argument('--mimic2-time-quantum', type=float, default=1e-6,
                         help='--decoder-type mimic2: clock tick of the feed in seconds; observed gaps '
+                             'are rounded to it (0 = off)')
+    parser.add_argument('--mimic6-memories', type=str, default='1e-6,1e-5,1e-4,1e-3,1e-2,1e-1,1,10,100',
+                        help='--decoder-type mimic6: the memories every colour has, seconds (fixed; the '
+                             'nine of mimic3 by default).  One value = one memory per colour')
+    parser.add_argument('--mimic6-branch-table', type=float, default=0.1,
+                        help='--decoder-type mimic6: starting branching ratio of the kicks of the table a')
+    parser.add_argument('--mimic6-branch-network', type=float, default=0.3,
+                        help='--decoder-type mimic6: starting branching ratio of the kicks sized by the backbone')
+    parser.add_argument('--mimic6-fill', type=float, default=0.1,
+                        help='--decoder-type mimic6: starting share of the gain that the stored arrivals '
+                             'take (sets the initial gain, as --mimic2-fill)')
+    parser.add_argument('--mimic6-no-click', action='store_true',
+                        help='--decoder-type mimic6: leave the field in place at an arrival and add the '
+                             'kicks only (no state after a click, rule C6), for comparisons')
+    parser.add_argument('--mimic6-time-quantum', type=float, default=1e-6,
+                        help='--decoder-type mimic6: clock tick of the feed in seconds; observed gaps '
                              'are rounded to it (0 = off)')
     parser.add_argument('--quad-nodes', type=int, default=8,
                         help='quadrature nodes per gap in training')
@@ -582,7 +639,7 @@ def build_parser():
     parser.add_argument('--no-count-untyped', dest='count_untyped', action='store_false', default=None,
                         help='sum log lambda over typed arrivals only')
     parser.add_argument('--decoder-type',
-                        choices=['hawkes', 'rmtpp', 's2p2', 'ss2p2', 'ss2p2i', 'mimic2', 'mimic3', 'lgm', 'lstm', 'sahp', 'ct-lstm', 'pct-lstm', 'pct-s2p2', 'dec-s2p2', 'mex-s2p2', 'ptp-s2p2', 's2p2-pub'],
+                        choices=['hawkes', 'rmtpp', 's2p2', 'ss2p2', 'ss2p2i', 'mimic2', 'mimic3', 'mimic4', 'mimic5', 'mimic6', 'lgm', 'lstm', 'sahp', 'ct-lstm', 'pct-lstm', 'pct-s2p2', 'dec-s2p2', 'mex-s2p2', 'ptp-s2p2', 's2p2-pub'],
                         default='hawkes',
                         help='Decoder/backbone: SS2P2 (ours), or baselines: S2P2 diagonal SSM, '
                              'faithful published S2P2 (s2p2-pub: complex DPLR, per-type '
@@ -590,7 +647,12 @@ def build_parser():
                              'RMTPP LSTM, plain LSTM, SAHP causal attention, per-type '
                              'parallel CT-LSTM (pct-lstm).  mimic3 = mimic2 with --mimic2-bg-centre '
                              '--mimic2-reference and the click (M6h); stored as decoder_type mimic2, '
-                             'model_name mimic3')
+                             'model_name mimic3.  mimic4 = one emitter and one detector per event type '
+                             '(mimic4_decoder.py).  mimic5 = mimic3 with --mimic2-sorter sides (every mode '
+                             'even or odd under the exchange of bid and ask, twice the modes); stored as '
+                             'decoder_type mimic2, model_name mimic5.  mimic6 = colour = type: one light of '
+                             '68 colours behind a prism, a reference amplitude per colour, the memories of '
+                             'mimic3 for every colour (mimic6_decoder.py)')
     parser.add_argument('--pub-state-dim', type=int, default=64,
                         help='Complex state dim P per layer for --decoder-type s2p2-pub')
     parser.add_argument('--pub-layers', type=int, default=2,
@@ -671,10 +733,28 @@ def main():
             raise SystemExit('--decoder-type mimic2 has a closed-form compensator; --compensator must be closed')
         print(f"mimic2 settings: model name={args.model_name}, compensator={args.compensator}, "
               f"count_untyped={args.count_untyped}, "
-              f"memories={args.mimic2_memories} s, time quantum {args.mimic2_time_quantum} s "
+              f"memories={args.mimic2_memories} s, time quantum {args.mimic2_time_quantum} s, "
+              f"sorter={args.mimic2_sorter} "
+              f"(decoder defaults used for: {', '.join(filled) or 'none'})")
+    elif args.decoder_type == 'mimic4':
+        if args.compensator != 'closed':
+            raise SystemExit('--decoder-type mimic4 has a closed-form compensator; --compensator must be closed')
+        print(f"mimic4 settings: model name={args.model_name}, compensator={args.compensator}, "
+              f"count_untyped={args.count_untyped}, one emitter and one detector per event type, "
+              f"memory range={args.mimic4_memory_range} s, memory start={args.mimic4_memory_start} s (0 = per type), "
+              f"time quantum {args.mimic4_time_quantum} s "
+              f"(decoder defaults used for: {', '.join(filled) or 'none'})")
+    elif args.decoder_type == 'mimic6':
+        if args.compensator != 'closed':
+            raise SystemExit('--decoder-type mimic6 has a closed-form compensator; --compensator must be closed')
+        print(f"mimic6 settings: model name={args.model_name}, compensator={args.compensator}, "
+              f"count_untyped={args.count_untyped}, colour = type (one light, a prism, one detector and one "
+              f"reference amplitude per colour), memories of every colour={args.mimic6_memories} s, "
+              f"state after a click={'C6' if not args.mimic6_no_click else 'none (kicks only)'}, "
+              f"time quantum {args.mimic6_time_quantum} s "
               f"(decoder defaults used for: {', '.join(filled) or 'none'})")
     elif args.compensator == 'closed':
-        raise SystemExit('--compensator closed needs --decoder-type mimic2')
+        raise SystemExit('--compensator closed needs --decoder-type mimic2, mimic4 or mimic6')
 
     # Set random seeds for reproducibility
     torch.manual_seed(args.seed)
@@ -708,7 +788,7 @@ def main():
         'set_loss_weight': args.set_loss_weight,
         'set_loss_reduction': args.set_loss_reduction,
         'decoder_type': args.decoder_type,
-        'model_name': args.model_name,       # 'mimic3' for mimic2 with M6c + M3h + M6h, else the decoder type
+        'model_name': args.model_name,       # 'mimic3' for mimic2 with M6c + M3h + M6h, 'mimic5' with the sorter 'sides' too, else the decoder type
         'pct_tower_dim': args.pct_tower_dim,
         'pct_state_dim': args.pct_state_dim,
         'pct_layers': args.pct_layers,
@@ -755,7 +835,7 @@ def main():
         'compensator': args.compensator,
         'quad_nodes': args.quad_nodes,
         'quad_nodes_eval': args.quad_nodes_eval,
-        's2p2_consistent_query': bool(args.consistent_query or args.decoder_type in ('ss2p2i', 'mimic2')),
+        's2p2_consistent_query': bool(args.consistent_query or args.decoder_type in ('ss2p2i', 'mimic2', 'mimic4', 'mimic6')),
         'stateful_val': args.stateful_val,
         'count_untyped_arrivals': args.count_untyped,
         'intf_mode': args.intf_mode,
@@ -770,6 +850,18 @@ def main():
         'mimic2_bg_centre': bool(args.mimic2_bg_centre),
         'mimic2_reference': bool(args.mimic2_reference),
         'mimic2_backaction': bool(args.mimic2_reference) and not bool(args.mimic2_no_backaction),
+        'mimic2_sorter': args.mimic2_sorter,      # 'sides': S1-S4 of mimic2_decoder.py (mimic5)
+        'mimic4_memory_range': [float(x) for x in str(args.mimic4_memory_range).split(',')],
+        'mimic4_memory_start': args.mimic4_memory_start,
+        'mimic4_branch_table': args.mimic4_branch_table,
+        'mimic4_branch_network': args.mimic4_branch_network,
+        'mimic4_time_quantum': args.mimic4_time_quantum,
+        'mimic6_memories': [float(x) for x in str(args.mimic6_memories).split(',')],
+        'mimic6_branch_table': args.mimic6_branch_table,
+        'mimic6_branch_network': args.mimic6_branch_network,
+        'mimic6_fill': args.mimic6_fill,
+        'mimic6_click': not bool(args.mimic6_no_click),     # C6 of mimic6_decoder.py
+        'mimic6_time_quantum': args.mimic6_time_quantum,
         'potential_head': args.potential_head,
         'trust_region_cap': args.trust_region_cap,
         'trust_region_k': args.trust_region_k,
@@ -856,18 +948,86 @@ def main():
                   f"q0={args.intf_q0} signed scored fraction rho={rho:.4f} (TRAIN split) "
                   f"alpha={[round(a, 5) for a in alpha.tolist()]}")
         else:
-            from volume_set_mtpp.models.mimic2_decoder import mimic2_init_scales
-            bg = config['mimic2_bg_memories'] or config['mimic2_memories']
-            sc = mimic2_init_scales(config['mimic2_memories'], bg, args.target_rate, rho,
+            from volume_set_mtpp.models.mimic2_decoder import mimic2_init_scales, mimic2_mode_layout, side_pairs
+            # the modes as the decoder lays them out: one per memory, or an even and an odd one
+            # per memory with the sorter 'sides' (the starting sizes are shared among all of them)
+            ch, bg, parity = mimic2_mode_layout(config['mimic2_memories'], config['mimic2_bg_memories'],
+                                                args.mimic2_sorter)
+            sc = mimic2_init_scales(ch, bg, args.target_rate, rho,
                                     args.mimic2_branch_channel, args.mimic2_branch_background,
                                     args.mimic2_fill, centred_background=bool(args.mimic2_bg_centre))
             config['mimic2_init_scales'] = sc
-            print(f"mimic2 field: channel memories={config['mimic2_memories']} s background memories={bg} s "
+            if args.mimic2_sorter == 'sides':
+                # the bid / ask pairs of the vocabulary the data came in, saved with the checkpoint
+                config['mimic2_type_pairs'] = [list(p) for p in side_pairs(names)]
+                print(f"mimic2 sorter: sides, {len(config['mimic2_type_pairs'])} bid / ask pairs, "
+                      f"{len(ch)} channel + {len(bg)} background modes = {len(parity)} "
+                      f"({sum(1 for x in parity if x > 0)} even, {sum(1 for x in parity if x < 0)} odd), "
+                      f"layout [channel even | channel odd | background even | background odd], "
+                      f"one reference amplitude per pair")
+            print(f"mimic2 field: channel memories={ch} s background memories={bg} s "
                   f"signed scored fraction rho={rho:.4f} (TRAIN split) init gain={sc['gain']:.5g} "
                   f"alpha={sc['alpha']:.5g} beta={[float(f'{b:.3g}') for b in sc['beta']]} "
                   f"dark rate={sc['gain'] * sc['dark']:.5g}/s "
                   f"type rates={'M3h (reference amplitude, dark counts beta_e^2)' if args.mimic2_reference else 'M3 (dark counts d_e)'} "
                   f"state after an arrival={'M6h (click (L_e + beta_e) Psi, then the jump)' if config['mimic2_backaction'] else 'the jump only'}")
+        with open(config_path, 'w') as f:
+            json.dump(config, f, indent=2)
+
+    # mimic4: one emitter per type.  Its starting memories and reference rates come from
+    # the rate of every scored type on the TRAIN split (no leakage); saved with the checkpoint.
+    if args.decoder_type == 'mimic4':
+        from volume_set_mtpp.models.mimic4_decoder import mimic4_init_scales
+        ds = getattr(train_loader, 'dataset', None)
+        if ds is None or not hasattr(ds, 'zones'):
+            raise SystemExit('--decoder-type mimic4 needs the train dataset to expose its zones')
+        counts, n_all = scored_type_counts(ds, event_mapping.num_events)
+        split_rate = float(ds.split_rate()) if hasattr(ds, 'split_rate') else float(args.target_rate)
+        seconds = n_all / max(split_rate, 1e-9)                       # arrivals / (arrivals per second) of the split
+        type_rates = (counts / max(seconds, 1e-9)).tolist()
+        if len(config['mimic4_memory_range']) != 2:
+            raise SystemExit('--mimic4-memory-range takes two values: min,max')
+        config['mimic4_type_rates'] = type_rates
+        sc = mimic4_init_scales(type_rates, args.target_rate, event_mapping.num_events,
+                                config['mimic4_memory_range'], args.mimic4_branch_table, args.mimic4_branch_network,
+                                hidden=args.recurrent_hidden, memory_start=args.mimic4_memory_start)
+        config['mimic4_init_scales'] = sc
+        taus = sorted(sc['memories'])
+        print(f"mimic4 emitters: {event_mapping.num_events} (one per type), typed share of the TRAIN arrivals "
+              f"{float(counts.sum()) / max(n_all, 1):.4f}, types absent from the TRAIN split {int((counts == 0).sum())}, "
+              f"starting memories {taus[0]:.3g} .. {taus[len(taus) // 2]:.3g} (median) .. {taus[-1]:.3g} s "
+              f"({'the same for every emitter' if args.mimic4_memory_start > 0 else 'mean time between two arrivals of the type'}), "
+              f"starting reference rate {sum(sc['reference_rates']):.5g}/s "
+              f"(share {sc['reference_share']:.4f} of each type's rate, starting branching ratio {sc['branching_start']:.4f}), "
+              f"table units alpha {min(sc['alpha']):.3g} .. {max(sc['alpha']):.3g}, "
+              f"kick units {min(sc['kick_unit']):.3g} .. {max(sc['kick_unit']):.3g}")
+        with open(config_path, 'w') as f:
+            json.dump(config, f, indent=2)
+
+    # mimic6: colour = type.  The starting reference rate and kick unit of every colour come
+    # from the rate of its type on the TRAIN split (no leakage); saved with the checkpoint.
+    if args.decoder_type == 'mimic6':
+        from volume_set_mtpp.models.mimic6_decoder import mimic6_init_scales
+        ds = getattr(train_loader, 'dataset', None)
+        if ds is None or not hasattr(ds, 'zones'):
+            raise SystemExit('--decoder-type mimic6 needs the train dataset to expose its zones')
+        counts, n_all = scored_type_counts(ds, event_mapping.num_events)
+        split_rate = float(ds.split_rate()) if hasattr(ds, 'split_rate') else float(args.target_rate)
+        seconds = n_all / max(split_rate, 1e-9)                       # arrivals / (arrivals per second) of the split
+        type_rates = (counts / max(seconds, 1e-9)).tolist()
+        config['mimic6_type_rates'] = type_rates
+        sc = mimic6_init_scales(type_rates, args.target_rate, event_mapping.num_events,
+                                config['mimic6_memories'], args.mimic6_branch_table, args.mimic6_branch_network,
+                                args.mimic6_fill, hidden=args.recurrent_hidden)
+        config['mimic6_init_scales'] = sc
+        n_mem = len(config['mimic6_memories'])
+        print(f"mimic6 colours: {event_mapping.num_events} (one per type), {n_mem} memories each = "
+              f"{event_mapping.num_events * n_mem} modes, typed share of the TRAIN arrivals "
+              f"{float(counts.sum()) / max(n_all, 1):.4f}, types absent from the TRAIN split {int((counts == 0).sum())}, "
+              f"init gain={sc['gain']:.5g}, starting reference rate {sum(sc['reference_rates']):.5g}/s "
+              f"(share {sc['reference_share']:.4f} of each type's rate, starting branching ratio {sc['branching_start']:.4f}), "
+              f"table units alpha {min(sc['alpha']):.3g} .. {max(sc['alpha']):.3g}, "
+              f"kick units {min(sc['kick_unit']):.3g} .. {max(sc['kick_unit']):.3g}")
         with open(config_path, 'w') as f:
             json.dump(config, f, indent=2)
 
@@ -954,12 +1114,12 @@ def main():
     if hasattr(model.decoder, 'closed_gap_compensators'):
         lo_b, hi_b = model.decoder.rate_bounds()
         print(f"Compensator: closed form (decay tied to the rate), no quadrature; "
-              f"dark rate at init {lo_b:.3f} ev/s, ceiling s (gamma_max + d) = {hi_b:.4g} ev/s")
+              f"dark rate at init {lo_b:.3f} ev/s, ceiling of the rate = {hi_b:.4g} ev/s")
     elif getattr(model, 'quad_compensator', False):
         print(f"Compensator: per-gap quadrature, {model.quad_nodes} log-spaced Gauss-Legendre nodes "
               f"in training, {model.quad_nodes_eval} in evaluation")
     if hasattr(model.decoder, 'rate_bounds') and not getattr(model.decoder, 'is_lgm', False) \
-            and not getattr(model.decoder, 'is_mimic2', False):
+            and not getattr(model.decoder, 'closed_compensator', False):
         print(f"Rate ceiling at init: {model.decoder.rate_bounds()[1]:.2f} ev/s "
               f"(z_max={getattr(model.decoder, 'wnorm_cap', float('nan'))}, "
               f"consistent query path={bool(getattr(model.decoder, 'consistent_query_path', False))})")

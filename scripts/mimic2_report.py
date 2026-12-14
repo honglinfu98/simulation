@@ -4,9 +4,13 @@ the event count in rollouts, and the field diagnostics of mimic2.
 
 Usage: mimic2_report.py MIMIC2_ROOT [OTHER ...]
 
-MIMIC2_ROOT holds mimic2-s<seed>/ or mimic3-s<seed>/ task folders
-(ss2p2i_book.sh, arms mimic2 and mimic3; mimic3 is the mimic2 decoder with
-centred jumps, the reference amplitude and the click of homodyne counting).
+MIMIC2_ROOT holds mimic2-s<seed>/, mimic3-s<seed>/, mimic4-s<seed>/ or
+mimic5-s<seed>/ task folders (ss2p2i_book.sh, arms mimic2, mimic3, mimic4 and
+mimic5; mimic3 is the mimic2 decoder with centred jumps, the reference
+amplitude and the click of homodyne counting; mimic4 is one emitter and one
+detector per event type, mimic4_decoder.py, whose diagnostics are printed in
+their own form; mimic5 is mimic3 with the sorter tied to the two sides of the
+book, whose per-mode lists are printed block by block).
 Every OTHER is a run on the same data whose rows are printed beside them:
 either a physics_mimic cap sweep (run_physics_mimic_zmax.sh:
 <group>/intf-full-s<seed>/, rows pm-<group>) or another root of mimic2 /
@@ -78,6 +82,138 @@ def sim_stats(d):
 
 def fmt_list(xs, nd=3):
     return "[" + ", ".join("-" if x is None else f"{x:.{nd}g}" for x in xs) + "]"
+
+
+def type_names(k):
+    """Names of the fixed vocabulary in its order (data_loader._fixed_bfnx_event_names)."""
+    names = [f"{t}_{s}_L{l}" for t in ("LO", "CO") for s in ("b", "a") for l in range(1, 11)]
+    names += ["MO_b_L1", "MO_a_L1"]
+    names += [f"IS_{s}_L{l}" for s in ("b", "a") for l in range(1, 11)]
+    if k == 68:
+        names += ["LO_b_OUT", "LO_a_OUT", "CO_b_OUT", "CO_a_OUT", "IS_b_OUT", "IS_a_OUT"]
+    return names if len(names) == k else [f"type{i}" for i in range(k)]
+
+
+def quantiles(xs, nd=3):
+    """Smallest value, quartiles and largest value of a list, as text."""
+    v = sorted(x for x in xs if x is not None)
+    if not v:
+        return "-"
+    pick = lambda q: v[min(len(v) - 1, int(round(q * (len(v) - 1))))]
+    return " / ".join(f"{pick(q):.{nd}g}" for q in (0.0, 0.25, 0.5, 0.75, 1.0))
+
+
+def print_sides_modes(c):
+    """Per-mode lists of a checkpoint with the sorter "sides" (mimic5): every
+    mode is even or odd under the exchange of bid and ask, and the lists are
+    printed block by block, each block ordered by memory."""
+    R, P = int(c.get("channel_modes", 0)), int(c.get("background_modes", 0))
+    par = c.get("mode_parity", [])
+    if len(par) != R + P:
+        print("    sorter SIDES: no parity list in the diagnostics line")
+        return
+    mem, out = c.get("memories", []), c.get("energy_out_share", [])
+    left = c.get("mean_left_energy", [])
+    blocks = [("channel, even modes", [j for j in range(R) if par[j] > 0]),
+              ("channel, odd modes", [j for j in range(R) if par[j] < 0]),
+              ("background, even modes", [j for j in range(R, R + P) if par[j] > 0]),
+              ("background, odd modes", [j for j in range(R, R + P) if par[j] < 0])]
+    pick = lambda xs, idx: [xs[j] for j in idx] if len(xs) == R + P else []
+    share = lambda idx: sum(pick(out, idx)) if len(out) == R + P else float("nan")
+    print(f"    sorter SIDES: {R + P} modes, each even or odd under bid <-> ask; one reference amplitude per pair")
+    print("    released energy by block: " + "   ".join(f"{name} {share(idx):.4f}" for name, idx in blocks)
+          + f"   (odd modes together {c.get('odd_energy_out_share', float('nan')):.4f})")
+    for name, idx in blocks:
+        channel = idx and idx[0] < R
+        own = [j if channel else j - R for j in idx]          # index inside the channel / background lists
+        cross = c.get("channel_cross_over_self" if channel else "background_cross_over_self", [])
+        print(f"    {name}")
+        print(f"      memories (s)              {fmt_list(pick(mem, idx))}")
+        print(f"      released energy by mode   {fmt_list(pick(out, idx))}")
+        print(f"      mean |psi_j|^2 at events  {fmt_list(pick(left, idx))}")
+        print(f"      cross / self              {fmt_list([cross[j] for j in own] if len(cross) > max(own, default=-1) else [])}")
+        if channel:
+            amp = c.get("amp_signed_mean", [])
+            print(f"      signed amplitudes / alpha {fmt_list([amp[j] for j in own] if len(amp) > max(own, default=-1) else [])}")
+
+
+def print_mimic4(g, tag, where, c, st):
+    """Diagnostics of a mimic4 checkpoint (one emitter and one detector per type)."""
+    nan = float("nan")
+    k = int(c.get("emitters", 0))
+    mem, ref = c.get("memories", []), c.get("reference_rates", [])
+    exc, cnt = c.get("excitation", []), c.get("type_counts", [])
+    print(f"  {g} {tag}  [{where}]")
+    print(f"    emitters {k} (one per type, no gain)   reference rate {c.get('dark_rate', nan):.4g}/s   "
+          f"data rate {c.get('data_rate', nan):.4g}/s   ceiling {c.get('ceiling', nan):.4g}/s")
+    print(f"    branching ratio n {c.get('n_branch', nan):.4f} = click {c.get('n_branch_click', nan):+.4f} "
+          f"+ kicks {c.get('n_branch_jump', nan):+.4f}   reference / (1 - n) {c.get('stationary_rate', nan):.4g}/s"
+          f"   emitters' share of the compensator {c.get('field_share', nan):.4f}"
+          f"   reference share at events {c.get('dark_share_at_events', nan):.4f}")
+    print(f"    click on the emitter of the type that arrived (f = x/c after over before): f < 0 at "
+          f"{c.get('click_flip_share', nan):.4f} of typed arrivals   |f| < 0.5 at {c.get('click_small_share', nan):.4f}, "
+          f"|f| > 2 at {c.get('click_large_share', nan):.4f}   mean log |f| {c.get('click_mean_log_abs_factor', nan):+.3f}")
+    print(f"    excitation at events, sum over emitters of x_e^2: {c.get('mean_excitation', nan):.4g} of {k}")
+    print("    over the emitters: smallest / 25% / median / 75% / largest")
+    print(f"      memory tau_e (s)                  {quantiles(mem)}")
+    print(f"      reference rate beta_e^2 (/s)      {quantiles(ref)}")
+    print(f"      reference arrivals per memory     {quantiles([a * b for a, b in zip(mem, ref)])}")
+    print(f"      lowest rate of the emitter (/s)   {quantiles(c.get('rate_band_low', []))}")
+    print(f"      highest rate of the emitter (/s)  {quantiles(c.get('rate_band_high', []))}")
+    print(f"      excitation x_e^2 at events        {quantiles(exc)}")
+    print(f"      rms kick per arrival, table       {quantiles(c.get('kick_rms_table', []))}")
+    print(f"      rms kick per arrival, network     {quantiles(c.get('kick_rms_network', []))}")
+    if cnt and len(cnt) == len(mem) == len(ref) == len(exc):
+        names, total = type_names(len(cnt)), max(sum(cnt), 1.0)
+        top = sorted(range(len(cnt)), key=lambda i: -cnt[i])[:10]
+        print("    the ten most frequent types:  type, share of typed arrivals, memory (s), reference rate (/s), x_e^2 at events")
+        for i in top:
+            print(f"      {names[i]:<9} {cnt[i] / total:7.4f} {mem[i]:10.4g} {ref[i]:10.4g} {exc[i]:8.4f}")
+    if st:
+        print(f"    in its own samples: rate {st.get('rate'):.4g}/s   branching ratio {st.get('sim_n_branch'):.4f}"
+              f"   largest rate {st.get('max_rate'):.4g}/s   first half / second half "
+              f"{st.get('first_half_over_second_half'):.3f}   clock (kappa) {st.get('clock', nan):.4f}"
+              f"   accepted proposals {st.get('accept_rate', nan):.3f}")
+
+
+def print_mimic6(g, tag, where, c, st):
+    """Diagnostics of a mimic6 checkpoint (colour = type: one light, a prism, a reference per colour)."""
+    nan = float("nan")
+    k = int(c.get("colours", 0))
+    mem, ref = c.get("memories", []), c.get("reference_rates", [])
+    exc, cnt = c.get("colour_excitation", []), c.get("type_counts", [])
+    print(f"  {g} {tag}  [{where}]")
+    print(f"    colours {k} (one per type), {len(mem)} memories each = {c.get('modes', 0)} modes   gain s {c.get('gain', nan):.5g}"
+          f"   reference rate {c.get('dark_rate', nan):.4g}/s   data rate {c.get('data_rate', nan):.4g}/s")
+    print(f"    branching ratio n {c.get('n_branch', nan):.4f} = click {c.get('n_branch_click', nan):+.4f} "
+          f"+ kicks {c.get('n_branch_jump', nan):+.4f}   reference / (1 - n) {c.get('stationary_rate', nan):.4g}/s"
+          f"   field's share of the compensator {c.get('field_share', nan):.4f}"
+          f"   reference share at events {c.get('dark_share_at_events', nan):.4f}")
+    print(f"    click (every colour is multiplied by f; rule {'on' if c.get('click_rule') else 'OFF'}): f < 0 at "
+          f"{c.get('click_flip_share', nan):.4f} of typed arrivals   |f| < 0.5 at {c.get('click_small_share', nan):.4f}, "
+          f"|f| > 2 at {c.get('click_large_share', nan):.4f}   mean log |f| {c.get('click_mean_log_abs_factor', nan):+.3f}")
+    print(f"    ground amplitude at the end of a gap (1 = the references did not move it): mean |g - 1| "
+          f"{c.get('ground_mean_abs_shift', nan):.4g}   |g - 1| > 0.5 at {c.get('ground_far_share', nan):.4g} of gaps, "
+          f"g < 0 at {c.get('ground_flip_share', nan):.4g}")
+    print(f"    energy at events {c.get('mean_left_energy', nan):.4g}   mean 1 / (1 + E) {c.get('mean_inv_norm', nan):.4f}")
+    print(f"      memories (s)                      {fmt_list(mem)}")
+    print(f"      mean sum_c psi_cm^2 at events     {fmt_list(c.get('memory_energy', []))}")
+    print(f"      rms kick per arrival, table       {fmt_list(c.get('kick_rms_table', []))}")
+    print(f"      rms kick per arrival, network     {fmt_list(c.get('kick_rms_network', []))}")
+    print("    over the colours: smallest / 25% / median / 75% / largest")
+    print(f"      reference rate s beta_c^2 (/s)    {quantiles(ref)}")
+    print(f"      share of the norm at events       {quantiles(exc)}")
+    if cnt and len(cnt) == len(ref) == len(exc):
+        names, total = type_names(len(cnt)), max(sum(cnt), 1.0)
+        top = sorted(range(len(cnt)), key=lambda i: -cnt[i])[:10]
+        print("    the ten most frequent types:  type, share of typed arrivals, reference rate (/s), share of the norm at events")
+        for i in top:
+            print(f"      {names[i]:<9} {cnt[i] / total:7.4f} {ref[i]:10.4g} {exc[i]:10.4g}")
+    if st:
+        print(f"    in its own samples: rate {st.get('rate'):.4g}/s   branching ratio {st.get('sim_n_branch'):.4f}"
+              f"   largest rate {st.get('max_rate'):.4g}/s   first half / second half "
+              f"{st.get('first_half_over_second_half'):.3f}   kappa {st.get('kappa', nan):.4f}"
+              f"   accepted proposals {st.get('accept_rate', nan):.3f}")
 
 
 def main():
@@ -188,7 +324,7 @@ def main():
             print(f"  {g:<8} {kind}: {', '.join(items)}")
     print()
 
-    print("field of the mimic2 decoder, per checkpoint (teacher-forced on the validation split, last epoch printed):")
+    print("field diagnostics, per checkpoint (teacher-forced on the validation split, last epoch printed):")
     for g, d in groups:
         if g not in field_models:
             continue
@@ -196,6 +332,12 @@ def main():
         where, c = last_channel_line(d)
         if not c:
             print(f"  {g} {tag}: no diagnostics line in train.log")
+            continue
+        if c.get("model") == "mimic4":
+            print_mimic4(g, tag, where, c, sim_stats(d))
+            continue
+        if c.get("model") == "mimic6":
+            print_mimic6(g, tag, where, c, sim_stats(d))
             continue
         print(f"  {g} {tag}  [{where}]")
         print(f"    gain s {c.get('gain'):.5g}   dark rate {c.get('dark_rate'):.4g}/s   data rate {c.get('data_rate'):.4g}/s"
@@ -212,14 +354,17 @@ def main():
                   f"{c.get('click_flip_share', float('nan')):.4f} of typed arrivals   |f| < 0.5 at "
                   f"{c.get('click_small_share', float('nan')):.4f}, |f| > 2 at {c.get('click_large_share', float('nan')):.4f}"
                   f"   mean log |f| {c.get('click_mean_log_abs_factor', float('nan')):+.3f}")
-        print(f"    per-mode lists: the first {c.get('channel_modes')} entries are the channel modes, "
-              f"the next {c.get('background_modes')} the background modes")
-        print(f"    memories (s)              {fmt_list(c.get('memories', []))}")
-        print(f"    released energy by mode   {fmt_list(c.get('energy_out_share', []))}")
-        print(f"    mean |psi_j|^2 at events  {fmt_list(c.get('mean_left_energy', []))}")
-        print(f"    channel cross / self      {fmt_list(c.get('channel_cross_over_self', []))}")
-        print(f"    background cross / self   {fmt_list(c.get('background_cross_over_self', []))}")
-        print(f"    signed amplitudes / alpha {fmt_list(c.get('amp_signed_mean', []))}")
+        if c.get("sorter") == "sides":
+            print_sides_modes(c)
+        else:
+            print(f"    per-mode lists: the first {c.get('channel_modes')} entries are the channel modes, "
+                  f"the next {c.get('background_modes')} the background modes")
+            print(f"    memories (s)              {fmt_list(c.get('memories', []))}")
+            print(f"    released energy by mode   {fmt_list(c.get('energy_out_share', []))}")
+            print(f"    mean |psi_j|^2 at events  {fmt_list(c.get('mean_left_energy', []))}")
+            print(f"    channel cross / self      {fmt_list(c.get('channel_cross_over_self', []))}")
+            print(f"    background cross / self   {fmt_list(c.get('background_cross_over_self', []))}")
+            print(f"    signed amplitudes / alpha {fmt_list(c.get('amp_signed_mean', []))}")
         st = sim_stats(d)
         if st:
             print(f"    in its own samples: rate {st.get('rate'):.4g}/s   branching ratio {st.get('sim_n_branch'):.4f}"
