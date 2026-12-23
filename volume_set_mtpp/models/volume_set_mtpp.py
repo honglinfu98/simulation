@@ -45,6 +45,14 @@ try:
     from .mimic6_decoder import Mimic6Decoder, DEFAULT_MEMORIES as DEFAULT_MIMIC6_MEMORIES  # colour = type, a prism, one light
 except Exception:
     Mimic6Decoder, DEFAULT_MIMIC6_MEMORIES = None, None
+try:
+    from .mimic6_exact_decoder import Mimic6ExactDecoder  # mimic6 as s emitters with their own states
+except Exception:
+    Mimic6ExactDecoder = None
+try:
+    from .mimic6_v4_decoder import Mimic6V4Decoder  # mimic6_exact with the kick as a drive pulse, scored on several paths
+except Exception:
+    Mimic6V4Decoder = None
 
 
 _GL_CACHE: Dict[int, Tuple[torch.Tensor, torch.Tensor]] = {}
@@ -549,6 +557,10 @@ class VolumeSetMTPP(PPModel):
         target_time = batch['target_time'].to(device)
         target_marks = batch['target_marks'].to(device)
 
+        if getattr(self.decoder, 'ensemble_window', False):
+            # one state per emitter (mimic6_exact): the decoder scores the window itself
+            return self._compute_loss_ensemble(input_marks, input_times, target_marks, target_time, old_states)
+
         # Decoders with state faster than the clock tick of the feed (mimic2)
         # read the gaps themselves, snapped to that tick: the float32
         # cumulative timestamps below do not resolve a microsecond.
@@ -907,6 +919,49 @@ class VolumeSetMTPP(PPModel):
 
         return loss, metrics
 
+    def _compute_loss_ensemble(self, input_marks, input_times, target_marks, target_time, old_states):
+        """compute_loss for a decoder that keeps one state per emitter (mimic6_exact).
+
+        The same terms as the per-gap path above (log lambda at every scored row, the
+        categorical mark term at typed rows, the closed-form compensator of every gap and
+        of the target gap), computed by decoder.window_terms along one drawn path of
+        clicked emitters.  The loss carries the gradient of that path."""
+        dec = self.decoder
+        if getattr(self, "mark_head", "bernoulli") != "categorical":
+            raise ValueError("an ensemble decoder scores one type per arrival: --mark-head categorical")
+        dec.count_untyped = bool(getattr(self, "count_untyped", False))
+        it = dec.snap_gaps(input_times).clamp_min(0.0)
+        tt = dec.snap_gaps(target_time).clamp_min(0.0)
+        out = dec.window_terms(input_marks, it, old_states, target_gap=tt, target_marks=target_marks,
+                               objective={"tw": float(self.time_loss_weight), "sw": float(self.set_loss_weight)})
+        self._last_final_state = out.carry
+        self._last_event_states = out.left_b
+        B = input_marks.shape[0]
+        loss = out.nll.mean()                      # wide precision, as the decoder computed it
+        if out.surrogate is not None:
+            loss = loss + out.surrogate / B
+        lam = out.rates.sum(dim=-1)
+        metrics = {
+            'loss': loss.item(),
+            'log_time_lik': out.log_time.mean().item(),
+            'survival_term': (out.survival + out.target_comp).mean().item(),
+            'input_survival_term': out.survival.mean().item(),
+            'target_survival_term': out.target_comp.mean().item(),
+            'target_time_lik': out.target_log_time.mean().item(),
+            'set_log_lik_input': out.log_mark.mean().item(),
+            'set_log_lik_target': out.target_log_mark.mean().item(),
+            'time_nll': (out.survival + out.target_comp - out.log_time - out.target_log_time).mean().item(),
+            'set_nll': (-(out.log_mark + out.target_log_mark)).mean().item(),
+            'time_loss_weight': self.time_loss_weight,
+            'set_loss_weight': self.set_loss_weight,
+            'set_loss_reduction': self.set_loss_reduction,
+            'volume_nll': 0.0,
+            'volume_loss_weight': self.volume_loss_weight,
+            'mean_intensity': lam.mean().item(),
+            'emitters': int(out.emitters),
+        }
+        return loss, metrics
+
     @staticmethod
     def log_likelihood(
         return_dict,
@@ -1144,6 +1199,40 @@ def create_volume_set_mtpp(
             time_quantum=config.get('mimic6_time_quantum', 1e-6),
             # the state after a click (C6); False leaves the field in place at an arrival
             click=bool(config.get('mimic6_click', True)),
+        )
+    elif decoder_type in ('mimic6_exact', 'mimic6_v4'):
+        # mimic6 as an ensemble: a whole number of emitters that each keep their own state; an
+        # arrival is the click of one of them (mimic6_exact_decoder.py).  mimic6_v4: the same
+        # with the kick as a drive pulse and several paths in the evaluator (mimic6_v4_decoder.py).
+        v4 = decoder_type == 'mimic6_v4'
+        if (Mimic6V4Decoder if v4 else Mimic6ExactDecoder) is None:
+            raise ImportError(f'the decoder of {decoder_type} is unavailable')
+        ens_cls = Mimic6V4Decoder if v4 else Mimic6ExactDecoder
+        # mimic6_v4: paths of the evaluator; the learned gain may raise the stored count to gain_cap times its start
+        ens_extra = {'paths': int(config.get('mimic6_paths', 8) or 8),
+                     'gain_cap': float(config.get('mimic6_gain_cap', 4.0) or 4.0)} if v4 else {}
+        decoder = ens_cls(
+            channel_embedding=channel_embedding,
+            time_embedding=time_embedding,
+            recurrent_hidden_size=config['recurrent_hidden_size'],
+            num_channels=num_channels,
+            num_layers=config.get('s2p2_layers', 2),
+            dropout=config.get('s2p2_dropout', 0.0),
+            input_dependent_dynamics=config.get('s2p2_input_dependent_dynamics', True),
+            target_rate=config.get('target_rate', 40.6),
+            use_scan=config.get('s2p2_scan', False),
+            type_rates=config.get('mimic6_type_rates', None),
+            memories=config.get('mimic6_memories', None) or DEFAULT_MIMIC6_MEMORIES,
+            branch_table=config.get('mimic6_branch_table', 0.1),
+            branch_network=config.get('mimic6_branch_network', 0.3),
+            fill=config.get('mimic6_fill', 0.1),
+            time_quantum=config.get('mimic6_time_quantum', 1e-6),
+            # 0: the starting gain of mimic6 for this data, rounded (mimic6_v4: where the learned gain starts)
+            emitters=int(config.get('mimic6_emitters', 0) or 0),
+            ens_single=bool(config.get('mimic6_ens_single', True)),
+            ckpt=int(config.get('mimic6_ckpt', 32)),
+            state_bytes=float(config.get('mimic6_state_bytes', 6e9)),
+            **ens_extra,
         )
     elif decoder_type == 'lgm':
         if LGMSetDecoder is None:

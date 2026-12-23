@@ -83,8 +83,25 @@ case "$MODEL" in
   # the memories M6_MEMORIES ('+' between the values), one gain.  M6_CLICK=0 switches the state
   # after a click off.  The M2_* and M4_* options and the field trace do not apply to it.
   mimic6) TASKS="${TASKS:-22-24}"; TMIN=22; TMAX=24 ;;
-  *) echo "bad MODEL '$MODEL' (mimic2 | mimic3 | mimic4 | mimic5 | mimic6)"; exit 1 ;;
+  # mimic6_exact (added 2026-12-16; tasks 25-27): mimic6 as a whole number of emitters that each
+  # keep their own state (volume_set_mtpp/models/mimic6_exact_decoder.py); an arrival is the
+  # click of one emitter, the kick goes to all.  It reads M6_MEMORIES; M6X_EMITTERS is the
+  # number of emitters (0 = the starting gain of mimic6 for the coin, rounded).
+  mimic6_exact) TASKS="${TASKS:-25-27}"; TMIN=25; TMAX=27 ;;
+  # mimic6_v4 (added 2026-12-17; tasks 28-30): mimic6_exact with the kick as a drive pulse on
+  # every emitter (a rotation) and M6V4_PATHS paths of clicked emitters in the streaming
+  # evaluator (volume_set_mtpp/models/mimic6_v4_decoder.py).  It reads M6_MEMORIES,
+  # M6X_EMITTERS and M6X_STATE_GB as mimic6_exact does.  Since the rewrite of 2026-12-17 the
+  # number of emitters is LEARNED (the gain s of mimic6 is a parameter; round(s) emitters are
+  # stored, each with the weight s / round(s)); M6X_EMITTERS is where the gain starts and
+  # M6V4_GAIN_CAP the largest stored count as a multiple of the starting count.
+  mimic6_v4) TASKS="${TASKS:-28-30}"; TMIN=28; TMAX=30 ;;
+  *) echo "bad MODEL '$MODEL' (mimic2 | mimic3 | mimic4 | mimic5 | mimic6 | mimic6_exact | mimic6_v4)"; exit 1 ;;
 esac
+M6X_EMITTERS="${M6X_EMITTERS:-0}"
+M6X_STATE_GB="${M6X_STATE_GB:-6}"
+M6V4_PATHS="${M6V4_PATHS:-8}"
+M6V4_GAIN_CAP="${M6V4_GAIN_CAP:-4}"
 M6_MEMORIES="${M6_MEMORIES:-1e-6+1e-5+1e-4+1e-3+1e-2+1e-1+1+10+100}"
 M6_CLICK="${M6_CLICK:-1}"
 SORTER_TXT=""; SORTER_ALL=""
@@ -101,6 +118,8 @@ EXTRA_VARS="${EXTRA_VARS:-}"
 FIELD_TRACE="${FIELD_TRACE:-0}"
 [ "$MODEL" = mimic4 ] && FIELD_TRACE=0          # the field trace reads the modes of the mimic2 decoder
 [ "$MODEL" = mimic6 ] && FIELD_TRACE=0
+[ "$MODEL" = mimic6_exact ] && FIELD_TRACE=0
+[ "$MODEL" = mimic6_v4 ] && FIELD_TRACE=0
 COMPARE="${COMPARE:-}"
 JOBNAME="${JOBNAME:-$MODEL}"
 FIRST_DAY="${FIRST_DAY:-2026-10-08}"
@@ -124,6 +143,19 @@ if [ "$MODEL" = mimic6 ]; then
     [ -f "$REPO/$f" ] || { echo "code snapshot $REPO has no $f"; exit 1; }
   done
 fi
+if [ "$MODEL" = mimic6_exact ]; then
+  for f in volume_set_mtpp/models/mimic6_decoder.py volume_set_mtpp/models/mimic6_exact_decoder.py \
+           tests/test_mimic6.py tests/test_mimic6_exact.py; do
+    [ -f "$REPO/$f" ] || { echo "code snapshot $REPO has no $f"; exit 1; }
+  done
+fi
+if [ "$MODEL" = mimic6_v4 ]; then
+  for f in volume_set_mtpp/models/mimic6_decoder.py volume_set_mtpp/models/mimic6_exact_decoder.py \
+           volume_set_mtpp/models/mimic6_v4_decoder.py tests/test_mimic6.py tests/test_mimic6_exact.py \
+           tests/test_mimic6_v4.py; do
+    [ -f "$REPO/$f" ] || { echo "code snapshot $REPO has no $f"; exit 1; }
+  done
+fi
 for s in $STAGES; do
   case "$s" in train|genuine|sf) ;; *) echo "bad stage '$s' in STAGES (train genuine sf)"; exit 1 ;; esac
 done
@@ -142,6 +174,14 @@ done
 mkdir -p "$LOGS" "$EXP"
 cd "$LOGS"
 submit(){ if [ "${DRYRUN:-0}" = "1" ]; then echo "DRYRUN qsub $*" >&2; echo 0; else qsub -terse "$@" | head -1 | cut -d. -f1; fi; }
+# GPU_TYPE: the card models the stage jobs may run on, e.g. "(a6000|rtx4090)" (the form of
+# qsub -l gpu_type=); empty = what ss2p2i_book.sh asks for.  H_RT: their run-time limit,
+# e.g. 96:00:00; empty = the 48 h of ss2p2i_book.sh.  Options on the command line replace
+# the ones in the job script.
+GPU_TYPE="${GPU_TYPE:-}"; H_RT="${H_RT:-}"
+QX=()
+[ -n "$GPU_TYPE" ] && QX+=(-l "gpu_type=$GPU_TYPE")
+[ -n "$H_RT" ] && QX+=(-l "h_rt=$H_RT")
 
 REPORTS=""
 for COIN in $COINS; do
@@ -170,10 +210,24 @@ for COIN in $COINS; do
   fi
   echo "$COIN data: $DATA ($(ls "$DATA" 2>/dev/null | grep -c jsonl) files)"
 
-  VARS="REPO=$REPO,COIN=$COIN,ROOT=$ROOT,DATA=$DATA,CACHE=$SRC/.day_cache,MAXFILES=$NDAYS,SPLIT_DAYS=$SPLIT_DAYS,M2_MEMORIES=$M2_MEMORIES,CAL_STEP=$CAL_STEP,BESTK=1,STREAM_LANES=$STREAM_LANES,ROLLOUT_BATCH=$ROLLOUT_BATCH,RUN_TESTS=1,CLOSED_SAMPLER=$CLOSED_SAMPLER,M2_BG_CENTRE=$M2_BG_CENTRE,M2_REFERENCE=$M2_REFERENCE,M2_BACKACTION=$M2_BACKACTION,FIELD_TRACE=$FIELD_TRACE,M4_MEMORY_RANGE=$M4_MEMORY_RANGE,M4_MEMORY_START=$M4_MEMORY_START,M6_MEMORIES=$M6_MEMORIES,M6_CLICK=$M6_CLICK${EXTRA_VARS:+,$EXTRA_VARS}"
+  VARS="REPO=$REPO,COIN=$COIN,ROOT=$ROOT,DATA=$DATA,CACHE=$SRC/.day_cache,MAXFILES=$NDAYS,SPLIT_DAYS=$SPLIT_DAYS,M2_MEMORIES=$M2_MEMORIES,CAL_STEP=$CAL_STEP,BESTK=1,STREAM_LANES=$STREAM_LANES,ROLLOUT_BATCH=$ROLLOUT_BATCH,RUN_TESTS=1,CLOSED_SAMPLER=$CLOSED_SAMPLER,M2_BG_CENTRE=$M2_BG_CENTRE,M2_REFERENCE=$M2_REFERENCE,M2_BACKACTION=$M2_BACKACTION,FIELD_TRACE=$FIELD_TRACE,M4_MEMORY_RANGE=$M4_MEMORY_RANGE,M4_MEMORY_START=$M4_MEMORY_START,M6_MEMORIES=$M6_MEMORIES,M6_CLICK=$M6_CLICK,M6X_EMITTERS=$M6X_EMITTERS,M6X_STATE_GB=$M6X_STATE_GB,M6V4_PATHS=$M6V4_PATHS,M6V4_GAIN_CAP=$M6V4_GAIN_CAP${EXTRA_VARS:+,$EXTRA_VARS}"
   CMP=""                                        # the comparison roots that hold this coin
   for c in $COMPARE; do [ -d "$c/$COIN" ] && CMP="${CMP:+$CMP }$c/$COIN"; done
-  if [ "$MODEL" = mimic6 ]; then
+  # COMPARE_LATE: roots of runs still in progress; a coin's folder is read when the report is
+  # written, whether or not it exists now
+  for c in ${COMPARE_LATE:-}; do CMP="${CMP:+$CMP }$c/$COIN"; done
+  if [ "$MODEL" = mimic6_v4 ]; then
+    HDR="$MODEL   $COIN   mimic6 with the rules of the whole system and a LEARNED number of emitters: the gain s is a parameter (it starts at $( [ "$M6X_EMITTERS" = 0 ] && echo "the starting gain of mimic6 for this coin, rounded" || echo "$M6X_EMITTERS" )); N = round(s) emitters are stored (at most $M6V4_GAIN_CAP times the starting count), each with its own state (a ground level and 68 colours x the memories) and the weight w = s / N, which is within 1 / (2 N) of 1 (mimic6_v4_decoder.py)
+$MODEL   $COIN   type rates: V1, w times the sum over the stored emitters of r_c(i) = [(A_c(i) + beta_c g_i)^2 + beta_c^2 E_i] / (g_i^2 + E_i); the compensator carries the same weight
+$MODEL   $COIN   state after an arrival: V4, the click (L_e + beta_e) on ONE emitter, drawn with its rate of the arriving type (the record does not name it); then V5, the centred kick C7 as a DRIVE PULSE on every emitter: the rotation by arctan |k|_S between the ground level and the direction k (mimic6_exact adds g_i k and rescales, which no controller can do with certainty)
+$MODEL   $COIN   scores: training follows one drawn path of clicked emitters; the prediction metrics follow $M6V4_PATHS paths side by side (a particle filter, resampled every chunk) and are those of the mixture over the paths
+$MODEL   $COIN   memories of every colour: $(echo "$M6_MEMORIES" | tr '+' ' ') s; sampler: Ogata thinning under a bound over a window ahead; kappa = the gain of a rollout over the trained gain (round(kappa N) stored emitters with the weight kappa s / round(kappa N)); book-rule events, $NDAYS days from $FIRST_DAY (split ${SPLIT_DAYS//+/ / })"
+  elif [ "$MODEL" = mimic6_exact ]; then
+    HDR="$MODEL   $COIN   mimic6 as an ensemble: $( [ "$M6X_EMITTERS" = 0 ] && echo "as many emitters as the starting gain of mimic6 for this coin, rounded" || echo "$M6X_EMITTERS emitters" ), each with its own state (a ground level and 68 colours x the memories), no gain learned (mimic6_exact_decoder.py)
+$MODEL   $COIN   type rates: X1, the sum over the emitters of C2 without the gain, r_c(i) = [(A_c(i) + beta_c g_i)^2 + beta_c^2 E_i] / (g_i^2 + E_i)
+$MODEL   $COIN   state after an arrival: X4, the click (L_e + beta_e) on ONE emitter, drawn with its rate of the arriving type (the record does not name it; the scores are those of one drawn path of clicked emitters); then X5, the centred kicks C7 to every emitter
+$MODEL   $COIN   memories of every colour: $(echo "$M6_MEMORIES" | tr '+' ' ') s; sampler: Ogata thinning under a bound over a window ahead; kappa = the number of emitters of a rollout over the trained number; book-rule events, $NDAYS days from $FIRST_DAY (split ${SPLIT_DAYS//+/ / })"
+  elif [ "$MODEL" = mimic6 ]; then
     HDR="$MODEL   $COIN   colour = type: one light of 68 colours behind a prism, one detector and one reference amplitude per colour, one gain (mimic6_decoder.py)
 $MODEL   $COIN   type rates: C2, rate_c = s [(A_c + beta_c g)^2 + beta_c^2 E] / (g^2 + E), A_c the light of colour c alone
 $MODEL   $COIN   state after an arrival: $( [ "$M6_CLICK" = 1 ] && echo "C6, the click of detector e (g <- g + A_e / beta_e: every colour divided by the same number), then the centred kicks C7" || echo "the centred kicks C7 only (click switched off)" )
@@ -191,13 +245,13 @@ $MODEL   $COIN   memories $MEM_TXT (channel and background), sampler $CLOSED_SAM
   fi
   TID=""; IDS=""; LINE=""
   if [ "$HAS_TRAIN" = "1" ]; then
-    TID=$(submit -N "${JOBNAME}_${COIN}_train" -t "$TASKS" -v "$VARS,STAGE=train" "$REPO/scripts/ss2p2i_book.sh")
+    TID=$(submit -N "${JOBNAME}_${COIN}_train" -t "$TASKS" ${QX[@]+"${QX[@]}"} -v "$VARS,STAGE=train" "$REPO/scripts/ss2p2i_book.sh")
     IDS="$TID"; LINE="train=$TID"
   fi
   for s in $STAGES; do
     [ "$s" = train ] && continue
     HOLD=""; [ -n "$TID" ] && HOLD="-hold_jid_ad $TID"
-    SID=$(submit -N "${JOBNAME}_${COIN}_$s" -t "$TASKS" $HOLD -v "$VARS,STAGE=$s" "$REPO/scripts/ss2p2i_book.sh")
+    SID=$(submit -N "${JOBNAME}_${COIN}_$s" -t "$TASKS" $HOLD ${QX[@]+"${QX[@]}"} -v "$VARS,STAGE=$s" "$REPO/scripts/ss2p2i_book.sh")
     IDS="${IDS:+$IDS,}$SID"; LINE="${LINE:+$LINE }$s=$SID"
   done
 
@@ -231,12 +285,12 @@ HDR_END
   # the comparison runs: their rows are in the tables above; here their standard
   # tables and the summary lines of their field traces
   for cr in $CMP; do
-    for m in \$(ls -d "\$cr"/mimic[0-9]-s[0-9]* 2>/dev/null | sed 's/.*\///; s/-s[0-9]*\$//' | sort -u); do
+    for m in \$(ls -d "\$cr"/mimic[0-9]*-s[0-9]* 2>/dev/null | sed 's/.*\///; s/-s[0-9]*\$//' | sort -u); do
       echo; echo "---------------- for comparison: standard tables of \$m in \$cr"
       EXPECT_MODELS="\$m" python3 scripts/final_report.py "\$cr" --seeds 1,2,3 --rollout-seeds 1,2,3 2>&1
     done
     echo; echo "---------------- for comparison: field traces in \$cr (summary lines; the files hold the rest)"
-    for f in "\$cr"/mimic[0-9]-s*/field_trace.txt; do
+    for f in "\$cr"/mimic[0-9]*-s*/field_trace.txt; do
       [ -s "\$f" ] && { echo "\$f"; grep -E "^(CENTRING|CLICK)" "\$f" | cut -c1-400 | sed 's/^/  /'; }
     done
   done
@@ -250,10 +304,25 @@ EOS
   RID=$(submit -N "${JOBNAME}_report_$COIN" -hold_jid "$IDS${HOLD_EXTRA:+,$HOLD_EXTRA}" "$RSH")    # HOLD_EXTRA: other job ids the report waits for
   REPORTS="${REPORTS:+$REPORTS,}$RID"
   echo "$COIN: $LINE (tasks $TASKS) -> report $RID   results $ROOT"
-  [ "${DRYRUN:-0}" = "1" ] || echo "$(date -u '+%Y-%m-%d %H:%M UTC') model=$MODEL coin=$COIN $LINE report=$RID tasks=$TASKS extra_vars=${EXTRA_VARS:-none} compare=${CMP:-none} m4_memory_range=$M4_MEMORY_RANGE m4_memory_start=$M4_MEMORY_START memories=$M2_MEMORIES sampler=$CLOSED_SAMPLER data=$DATA stream_lanes=$STREAM_LANES rollout_batch=$ROLLOUT_BATCH bg_centre=$M2_BG_CENTRE reference=$M2_REFERENCE backaction=$M2_BACKACTION field_trace=$FIELD_TRACE repo=$REPO baseline=${BASELINE:-none}" >> "$EXP/SUBMITTED.txt"
+  [ "${DRYRUN:-0}" = "1" ] || echo "$(date -u '+%Y-%m-%d %H:%M UTC') model=$MODEL coin=$COIN $LINE report=$RID tasks=$TASKS extra_vars=${EXTRA_VARS:-none} compare=${CMP:-none} m4_memory_range=$M4_MEMORY_RANGE m4_memory_start=$M4_MEMORY_START memories=$M2_MEMORIES sampler=$CLOSED_SAMPLER m6x_emitters=$M6X_EMITTERS m6v4_paths=$M6V4_PATHS m6v4_gain_cap=$M6V4_GAIN_CAP gpu_type=${GPU_TYPE:-script} h_rt=${H_RT:-script} data=$DATA stream_lanes=$STREAM_LANES rollout_batch=$ROLLOUT_BATCH bg_centre=$M2_BG_CENTRE reference=$M2_REFERENCE backaction=$M2_BACKACTION field_trace=$FIELD_TRACE repo=$REPO baseline=${BASELINE:-none}" >> "$EXP/SUBMITTED.txt"
 done
 
-if [ "$MODEL" = mimic6 ]; then
+if [ "$MODEL" = mimic6_v4 ]; then
+  ALLHDR="$MODEL: mimic6 with the rules of the whole system, the kick included, and a LEARNED number of emitters.  The gain s is a parameter (it starts at $( [ "$M6X_EMITTERS" = 0 ] && echo "the starting gain of mimic6 for the coin, rounded" || echo "$M6X_EMITTERS" )); N = round(s) emitters are stored (at most $M6V4_GAIN_CAP times the starting count), each with its own state (a ground level and 68 colours x the memories $(echo "$M6_MEMORIES" | tr '+' ' ') s) and the weight w = s / N; one detector per colour collects the light of every emitter, each emitter in a mode of its own, so a click names the colour and not the emitter; rollouts by Ogata thinning under a bound over a window ahead; book-rule events, $NDAYS days from $FIRST_DAY
+number of emitters: V0: N follows s before every training window and at every change between training and evaluation, so |w - 1| <= 1 / (2 N) unless N is at its cap; the gradient in log s is the compensator minus the arrivals counted; with w = 1 the rules below are those of N independent emitters, with N = 1 those of mimic6 at gain s
+type rates: V1: rate_c = w sum_i [(A_c(i) + beta_c g_i)^2 + beta_c^2 E_i] / (g_i^2 + E_i)
+between arrivals: V2, V3: every emitter follows C4; the compensator is w times the sum over the emitters of C5
+state after an arrival: V4: the click (g_j, psi_j) <- (A_e(j) + beta_e g_j, beta_e psi_j) on ONE emitter j, drawn with probability r_e(j) / rate_e; then V5: a drive pulse on every emitter, the rotation by theta = arctan |k|_S in the plane of the ground level and the direction k: a_i = sum_c k_c^T S psi_i,c, g_i <- rho (g_i - a_i), psi_i <- psi_i + k (rho g_i - sigma a_i), rho = 1 / sqrt(1 + |k|_S^2), sigma = rho^2 / (1 + rho), k the centred kick of C7
+scores: training follows one drawn path of clicked emitters (log w = sum log rate_e(t-) - compensators); the prediction metrics are those of the mixture over $M6V4_PATHS paths followed side by side and resampled every chunk (a particle filter), with the spread over the paths reported
+kappa: a rollout has the gain kappa s: round(kappa N) stored emitters with the weight kappa s / round(kappa N); 1 in training, calibrated on the validation day for the rollouts"
+elif [ "$MODEL" = mimic6_exact ]; then
+  ALLHDR="$MODEL: mimic6 as an ensemble.  $( [ "$M6X_EMITTERS" = 0 ] && echo "As many emitters as the starting gain of mimic6 for the coin, rounded" || echo "$M6X_EMITTERS emitters" ), each with its own state (a ground level and 68 colours x the memories $(echo "$M6_MEMORIES" | tr '+' ' ') s), every one read by its own 68 detectors, the clicks pooled into one record; no gain is learned; rollouts by Ogata thinning under a bound over a window ahead; book-rule events, $NDAYS days from $FIRST_DAY
+type rates: X1: rate_c = sum_i [(A_c(i) + beta_c g_i)^2 + beta_c^2 E_i] / (g_i^2 + E_i)  (C2 of mimic6 for every emitter, no factor s)
+between arrivals: X2, X3: every emitter follows C4; the compensator is the sum over the emitters of C5
+state after an arrival: X4: the click (g_j, psi_j) <- (A_e(j) + beta_e g_j, beta_e psi_j) on ONE emitter j, the other emitters keep their state; the record does not name j, which is drawn with probability r_e(j) / rate_e; then X5: the centred kicks C7 to every emitter, psi_i <- psi_i + g_i k
+scores: log w = sum log rate_e(t-) - compensators along one drawn path of clicked emitters; the mean of w over paths is the likelihood of the record, so log w is a draw of a lower bound of the log-likelihood
+kappa: a rollout runs round(kappa x trained number) emitters; 1 in training, calibrated on the validation day for the rollouts"
+elif [ "$MODEL" = mimic6 ]; then
   ALLHDR="$MODEL: colour = type.  One light of 68 colours behind a prism, one detector and one reference amplitude per colour, one gain; every colour has the memories $(echo "$M6_MEMORIES" | tr '+' ' ') s, drained by the colour's one output; rollouts by Ogata thinning under a bound over a window ahead; book-rule events, $NDAYS days from $FIRST_DAY
 type rates: C2: rate_c = kappa s [(A_c + beta_c g)^2 + beta_c^2 E] / (g^2 + E), A_c = sum_m sqrt(gamma_m) psi_cm, E = sum_c psi_c^T S psi_c, S_mn = 2 sqrt(omega_m omega_n) / (omega_m + omega_n)
 between arrivals: C4: psi_cm decays at omega_m, g <- 1 - sum_c beta_c sum_m (2 / sqrt(gamma_m)) (1 - exp(-omega_m u)) psi_cm (no reference can be balanced behind a prism)
@@ -284,7 +353,7 @@ cat > "$ASH" <<EOS
 { cat <<'HDR_END'
 $ALLHDR
 HDR_END
-  [ -n "$COMPARE" ] && echo "compared with: $COMPARE (rows in the tables of every coin)"
+  [ -n "$COMPARE${COMPARE_LATE:-}" ] && echo "compared with: $COMPARE ${COMPARE_LATE:-} (rows in the tables of every coin)"
   echo "written \$(date)"
   for c in $COINS; do
     echo; echo "################################################################ \$c"

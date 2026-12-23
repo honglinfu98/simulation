@@ -258,7 +258,11 @@ def warm_carry_from_stream(decoder, dataset, n_seq: int, warm: int, device):
             marks = item["input_marks"].float().unsqueeze(0).to(device)
             dts = item["input_times"].float().clamp_min(0.0).unsqueeze(0).to(device)
             old = None if carry is None else _packed_to_old(decoder, carry)
-            carry = _observed_states(decoder, marks, dts, old)[:, -1]
+            if getattr(decoder, "ensemble_window", False):
+                # one state per emitter (mimic6_exact): the carried row holds the whole ensemble
+                carry = decoder.window_terms(marks, decoder.snap_gaps(dts), old).carry
+            else:
+                carry = _observed_states(decoder, marks, dts, old)[:, -1]
             if w >= warm:
                 outs.append(carry)
     return torch.cat(outs, dim=0), warm
@@ -859,6 +863,200 @@ def simulate_stream_mimic6(model, batch, device, n_seq: int, seed: int, duration
     return marks, dt_arr, np.cumsum(dt_arr, axis=1)
 
 
+def simulate_stream_mimic6_exact(model, batch, device, n_seq: int, seed: int, duration: float,
+                                 init_packed=None, burn_in: float = 0.0, groups: int = 1,
+                                 method: Optional[str] = None, chunk: int = 8, labels_out: Optional[list] = None
+                                 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Exact sampling for mimic6_exact (mimic6 as s emitters that each keep
+    their own state) by Ogata's thinning.
+
+    The process sampled is the ensemble itself: every emitter has its state,
+    the pooled rate is the sum of their rates, an arrival is the click of one
+    emitter (drawn with its rate of the arriving type) and the kick goes to
+    all.  Between arrivals the pooled rate depends on every emitter through 91
+    numbers (decoder.aggregates), so the thinning rounds do not touch the
+    amplitudes: the bound over a window ahead (decoder.thinning_window) and
+    the rate at the proposals are sums over the emitters of small products.
+    The amplitudes are read once per arrival.
+
+    kappa (model._sim_rate_k) is the number of emitters: the rollout runs
+    round(kappa s) of them (decoder.resize_ensemble on the warm state), which
+    is the same exact process with another count.  It multiplies the rate of
+    a given state as kappa does for mimic6.  With a learned gain (mimic6_v4)
+    the rollout has the gain kappa s: round(kappa N) stored emitters that each
+    carry the weight kappa s / round(kappa N), so kappa is not rounded.
+
+    labels_out: a list that receives (rows, emitter) of every arrival (tests).
+
+    Same contract as simulate_stream_closed, which hands over to this
+    function.
+    """
+    dec = model.decoder
+    method = method or CLOSED_SAMPLER
+    if method != "thinning":
+        raise ValueError("mimic6_exact is sampled by Ogata thinning (--closed-sampler thinning)")
+    if duration <= 0:
+        raise ValueError("exact sampling runs in fixed-duration mode (--rollout-duration > 0)")
+    torch.manual_seed(seed)
+    kappa = float(getattr(model, "_sim_rate_k", 1.0))
+    s_trained = int(dec.emitters)
+    s = max(1, int(round(kappa * s_trained)))
+    # the weight of a stored emitter: 1 for a count; with a learned gain the rollout's gain over its count
+    weight = (kappa * float(dec.gain()) / s) if getattr(dec, "learn_gain", False) else 1.0
+    with torch.no_grad():
+        if init_packed is not None:
+            n = min(n_seq, init_packed.shape[0])
+            carry = init_packed[:n].to(device)
+        else:
+            n = min(n_seq, batch["input_marks"].shape[0])
+            marks0 = batch["input_marks"][:n].float().to(device)
+            dts0 = dec.snap_gaps(batch["input_times"][:n].float().clamp_min(0.0).to(device))
+            carry = dec.window_terms(marks0, dts0).carry
+        groups = int(groups)
+        if groups < 1 or n % groups != 0:
+            raise ValueError(f"{n} sequences cannot be split into {groups} equal groups")
+        K = int(model.num_channels)
+        f64 = torch.float32 if device.type == "mps" else torch.float64
+        LH = int(dec.num_layers) * int(dec.recurrent_hidden_size)
+        base_old, flat = dec._unpack_old(carry)
+        carry_b = base_old.reshape(n, LH).clone()
+        if flat is None:
+            g, psi = dec.cold_ensemble(n, s, device)
+        else:
+            g, psi = dec.resize_ensemble(*dec.ensemble_from_flat(flat), s)
+        del carry, flat
+        C = dec._consts(f64, device)
+        C.w = weight                                        # total_rate, rate_bound and compensator_at carry it
+        A_tab, Cb = dec.amplitudes().to(f64), dec.network_table().to(f64)
+        ref_rate = weight * s * float(C.B)
+        Gam = 2.0 * float(dec.omega.sum())
+        ell_plus = weight * s * (float(C.B) + Gam + math.sqrt(float(C.B) * Gam))
+        ar = torch.arange(n, device=device)
+        cum = torch.zeros(n, device=device, dtype=f64)      # time of the last arrival
+        horizon = float(burn_in) + float(duration)
+        done = torch.zeros(n, dtype=torch.bool, device=device)
+        n_events = torch.zeros(n, dtype=torch.long, device=device)
+        ev_seq, ev_dt, ev_k = [], [], []
+        iters = n_prop = n_acc = rounds = 0
+        max_rate = max_ratio = 0.0
+        stored = torch.zeros(n, device=device, dtype=f64)   # stored arrivals (C8, all emitters) added by recorded arrivals
+        ag = dec.aggregates(g, psi, C)
+        while not bool(done.all()):
+            iters += 1
+            u = torch.zeros(n, device=device, dtype=f64)
+            hit = torch.zeros(n, dtype=torch.bool, device=device)
+            tau = torch.zeros(n, device=device, dtype=f64)
+            pend = (~done).clone()
+            while bool(pend.any()):
+                rows = pend.nonzero(as_tuple=True)[0]
+                agr = ag if rows.numel() == n else dec.take(ag, rows)
+                t0 = tau[rows]
+                h, lam_star = dec.thinning_window(agr, t0, C)                            # window and its bound
+                e = torch.empty(rows.numel(), chunk, device=device, dtype=f64).exponential_(1.0)
+                t_c = t0.unsqueeze(1) + (e / lam_star.unsqueeze(1)).cumsum(dim=1)        # [m, chunk]
+                inside = t_c <= (t0 + h).unsqueeze(1)
+                ratio = dec.total_rate(agr, t_c, C) / lam_star.unsqueeze(1)              # <= 1 inside the window
+                if bool(inside.any()):
+                    max_ratio = max(max_ratio, float(ratio[inside].max()))
+                acc = inside & (torch.rand(rows.numel(), chunk, device=device, dtype=f64) <= ratio)
+                hh = acc.any(dim=1)
+                first = acc.to(torch.uint8).argmax(dim=1)                                # first accepted proposal
+                am = torch.arange(rows.numel(), device=device)
+                u[rows[hh]] = t_c[am, first][hh]
+                hit[rows[hh]] = True
+                n_prop += int(torch.where(hh, first + 1, inside.sum(dim=1)).sum())
+                n_acc += int(hh.sum())
+                tau[rows] = torch.where(hh, tau[rows], torch.minimum(t_c[:, -1], t0 + h))
+                over = ~hh & (cum[rows] + tau[rows] >= horizon)                          # ran out of time, no arrival
+                done[rows[over]] = True
+                pend[rows[hh | over]] = False
+                rounds += 1
+            if bool(hit.any()):
+                uu = torch.where(hit, u, torch.zeros_like(u))           # rows without an arrival stay where they are
+                L = dec.left_at(g, psi, uu, C)                          # the states the arrival finds
+                R = L.r.sum(dim=1)                                      # [n, K] pooled type rates
+                lam = R.sum(dim=-1, keepdim=True)
+                idx = torch.multinomial((R / lam).float().clamp_min(1e-30), 1).squeeze(1)
+                j = dec._draw(L.r[ar, :, idx], torch.rand(n, device=device, dtype=f64))   # the emitter that clicked
+                new_set = torch.zeros(n, K, device=device)
+                new_set.scatter_(1, idx.unsqueeze(1), 1.0)
+                cb_new, sizes = dec.backbone_step(carry_b, new_set, torch.where(hit, u, torch.ones_like(u)).float())
+                k = dec._kick_of(A_tab, Cb, sizes.to(f64), R / lam, idx, hit)
+                st_left = dec.stored_total(L.g_u, L.n2, L.g_u - (ag.v * L.d.unsqueeze(1)).sum(dim=-1))
+                g = dec.arrive(psi, L, idx, hit, j, k, C)
+                carry_b = torch.where(hit.unsqueeze(1), cb_new[:, :LH], carry_b)
+                ag = dec.aggregates(g, psi, C)
+                cum_new = cum + u
+                rec = hit & (cum_new > burn_in)             # arrivals of the measured window
+                # stored arrivals of the pool: every stored emitter counts `weight`
+                stored += weight * (dec.stored_total(ag.g, ag.n0, ag.g - ag.v.sum(dim=-1)) - st_left) * rec.to(f64)
+                max_rate = max(max_rate, float(dec.total_rate(ag, torch.zeros(n, 1, device=device, dtype=f64), C)[hit].max()))
+                cum = torch.where(hit, cum_new, cum)
+                n_events += rec.long()
+                sel = rec.nonzero(as_tuple=True)[0]
+                if labels_out is not None:
+                    hs = hit.nonzero(as_tuple=True)[0]
+                    labels_out.append((hs.cpu(), j[hs].cpu(), idx[hs].cpu(), u[hs].double().cpu()))
+                if sel.numel() > 0:
+                    # stored as time since the end of the burn-in
+                    ev_seq.append(sel.cpu()); ev_dt.append((cum_new[sel] - burn_in).double().cpu())
+                    ev_k.append(idx[sel].cpu())
+            done = done | (cum >= horizon) | (n_events >= EXACT_EVENT_CAP)
+            if iters % 50 == 0:                             # room for the proposals a window expects
+                chunk = int(min(64, max(8, math.ceil(2.0 * n_prop / max(rounds, 1)))))
+    if max_ratio > 1.0 + 1e-9:
+        raise RuntimeError(f"rate exceeded its bound (max lambda / bound = {max_ratio:.12f}); "
+                           "rate_bound does not dominate the pooled rate of this decoder")
+    seq_all = torch.cat(ev_seq).numpy() if ev_seq else np.zeros(0, dtype=np.int64)
+    t_all = torch.cat(ev_dt).numpy() if ev_dt else np.zeros(0)  # arrival times in the measured window
+    k_all = torch.cat(ev_k).numpy() if ev_k else np.zeros(0, dtype=np.int64)
+    counts = np.bincount(seq_all, minlength=n)
+    S = int(counts.max()) + 1                                  # one padding column at least in every row
+    marks = np.zeros((n, S, K), dtype=bool)
+    t_arr = np.full((n, S), np.nan)
+    order = np.argsort(seq_all, kind="stable")                 # keeps time order within a sequence
+    pos = np.concatenate([np.arange(c) for c in counts]) if len(seq_all) else np.zeros(0, dtype=np.int64)
+    marks[seq_all[order], pos, k_all[order]] = True
+    t_arr[seq_all[order], pos] = t_all[order]
+    dt_arr = np.diff(t_arr, axis=1, prepend=0.0)               # first gap counts from the window start
+    dt_arr[np.isnan(dt_arr)] = 4.0 * float(duration) + 1.0     # padding: beyond the horizon
+    stored = stored.cpu().numpy()
+
+    def rows_stats(lo: int, hi: int) -> Dict[str, object]:
+        """Statistics of the sequences lo .. hi - 1."""
+        t_g = t_all[(seq_all >= lo) & (seq_all < hi)]
+        in_win = t_g <= duration
+        n_first = int((in_win & (t_g <= 0.5 * duration)).sum())
+        n_second = int(in_win.sum()) - n_first
+        n_branch = float(stored[lo:hi].sum()) / max(len(t_g), 1)
+        return {"gaps_over_200_proposals": 0, "arrivals": int(len(t_g)), "n_seq": int(hi - lo),
+                "rate": float(in_win.sum()) / max((hi - lo) * float(duration), 1e-9),
+                "first_half_over_second_half": (n_first / n_second) if n_second > 0 else float("nan"),
+                # stored arrivals one arrival adds, and the stationary rate it implies with the reference rate
+                "sim_n_branch": n_branch,
+                "sim_stationary_rate": (float(ref_rate) / (1.0 - n_branch)) if n_branch < 1 else float("inf")}
+
+    stats = {"sampler": "ogata-thinning-window-bound", "model": getattr(dec, "model_tag", "mimic6_exact"), "kappa": kappa,
+             "emitters": s, "emitters_trained": s_trained, "gain": weight * s, "weight": weight,
+             "lam_star": float(ell_plus), "ceiling": float(ell_plus),
+             "accept_rate": n_acc / max(n_prop, 1), "iterations": iters, "final_chunk": chunk,
+             "max_rate_over_ceiling": max_rate / float(ell_plus), "max_rate": max_rate,
+             "dark_rate": float(ref_rate), "burn_in": float(burn_in),
+             "sequences_at_event_cap": int((n_events >= EXACT_EVENT_CAP).sum()),
+             "max_rate_over_local_bound": max_ratio, "proposals_per_arrival": n_prop / max(n_acc, 1),
+             "thinning_rounds_per_step": rounds / max(iters, 1)}
+    stats.update(rows_stats(0, n))
+    LAST_THINNING_STATS.clear(); LAST_THINNING_STATS.update(stats)
+    print("THINNING_EXACT " + json.dumps(stats), flush=True)
+    LAST_THINNING_GROUP_STATS.clear()
+    if groups > 1:
+        per = n // groups
+        for g_i in range(groups):
+            LAST_THINNING_GROUP_STATS.append(rows_stats(g_i * per, (g_i + 1) * per))
+            print(f"THINNING_EXACT_GROUP {g_i} " + json.dumps(LAST_THINNING_GROUP_STATS[-1]), flush=True)
+    return marks, dt_arr, np.cumsum(dt_arr, axis=1)
+
+
 def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration: float,
                            init_packed=None, burn_in: float = 0.0, groups: int = 1,
                            method: Optional[str] = None, chunk: int = 8
@@ -894,6 +1092,10 @@ def simulate_stream_closed(model, batch, device, n_seq: int, seed: int, duration
         # one emitter per type: its own thinning bound and its own meaning of kappa
         return simulate_stream_mimic4(model, batch, device, n_seq, seed, duration, init_packed=init_packed,
                                       burn_in=burn_in, groups=groups, method=method, chunk=chunk)
+    if getattr(dec, "is_mimic6_exact", False):
+        # mimic6 as s emitters with their own states: kappa is the number of emitters
+        return simulate_stream_mimic6_exact(model, batch, device, n_seq, seed, duration, init_packed=init_packed,
+                                            burn_in=burn_in, groups=groups, method=method, chunk=chunk)
     if getattr(dec, "is_mimic6", False):
         # colour = type: a reference per colour, so the rate can rise inside a gap (a bound over a window)
         return simulate_stream_mimic6(model, batch, device, n_seq, seed, duration, init_packed=init_packed,

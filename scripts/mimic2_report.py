@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from physics_mimic_zmax_table import load, mean, natural, num, rollouts, status_of, summarise  # noqa: E402
 
 SETS = (("cal", "sf_r[0-9]*"), ("best-k", "sf_bestk_r[0-9]*"), ("kappa=1", "sf_uncal_r[0-9]*"))
-MODEL_DIRS = "mimic[0-9]-s[0-9]*"       # task folders of the mimic2 decoder: mimic2-s<seed>, mimic3-s<seed>
+MODEL_DIRS = "mimic[0-9]*-s[0-9]*"      # task folders: mimic2-s<seed>, mimic3-s<seed>, ..., mimic6_exact-s<seed>
 
 
 def model_of(d):
@@ -216,6 +216,58 @@ def print_mimic6(g, tag, where, c, st):
               f"   accepted proposals {st.get('accept_rate', nan):.3f}")
 
 
+def print_mimic6_exact(g, tag, where, c, st):
+    """Diagnostics of a mimic6_exact or mimic6_v4 checkpoint (mimic6 as emitters that each keep
+    their own state; mimic6_v4: the kick is a drive pulse and the number of emitters is learned)."""
+    nan = float("nan")
+    mem, ref = c.get("memories", []), c.get("reference_rates", [])
+    cnt = c.get("type_counts", [])
+    print(f"  {g} {tag}  [{where}]")
+    if c.get("gain_learned"):
+        # mimic6_v4: the number of emitters is the learned gain s; round(s) are stored, each with the weight s / round(s)
+        cap = c.get("max_emitters")
+        at_cap = isinstance(cap, int) and c.get("emitters", 0) >= cap
+        print(f"    gain s {c.get('gain', nan):.6g} (learned) = {c.get('emitters', 0)} stored emitters x weight "
+              f"{c.get('weight', nan):.6f}   largest count allowed {cap}"
+              + ("   THE COUNT IS AT ITS CAP: the weight carries the rest" if at_cap else ""))
+        how = "learned"
+    else:
+        how = "fixed"
+    print(f"    emitters {c.get('emitters', 0)} ({how}), colours {c.get('colours', 0)}, {len(mem)} memories each = "
+          f"{c.get('modes', 0)} amplitudes per emitter   reference rate {c.get('dark_rate', nan):.4g}/s"
+          f"   data rate {c.get('data_rate', nan):.4g}/s   one emitter clicks every {c.get('click_interval_s', nan):.4g} s")
+    print(f"    branching ratio n {c.get('n_branch', nan):.4f} = click of one emitter {c.get('n_branch_click', nan):+.4f} "
+          f"+ kicks to all {c.get('n_branch_jump', nan):+.4f}   reference / (1 - n) {c.get('stationary_rate', nan):.4g}/s"
+          f"   field's share of the compensator {c.get('field_share', nan):.4f}"
+          f"   reference share at events {c.get('dark_share_at_events', nan):.4f}")
+    print(f"    probability that an emitter is excited at an arrival {c.get('excitation', nan):.4f}   the clicked one: "
+          f"before {c.get('clicked_excitation', nan):.4f}, after {c.get('clicked_after', nan):.4f}"
+          f"   share of the emitters that could have clicked (1 / (s sum q^2)) {c.get('participation', nan):.4f}")
+    print(f"      memories (s)                         {fmt_list(mem)}")
+    print(f"      mean share of an emitter's norm      {fmt_list(c.get('memory_energy', []))}")
+    print(f"      rms kick per arrival                 {fmt_list(c.get('kick_rms', []))}")
+    if c.get("kick_rule") == "drive pulse":
+        ps = c.get("pulse_sin2")
+        print("    kick: a drive pulse on every emitter (rotation by arctan |k|_S)   mean sin^2 of its angle "
+              + (f"{ps:.4g}" if isinstance(ps, (int, float)) else "n/a")
+              + " (the excitation one pulse gives an emitter in its ground state)")
+    print("    over the colours: smallest / 25% / median / 75% / largest")
+    print(f"      reference rate s beta_c^2 (/s)       {quantiles(ref)}")
+    if cnt and len(cnt) == len(ref):
+        names, total = type_names(len(cnt)), max(sum(cnt), 1.0)
+        top = sorted(range(len(cnt)), key=lambda i: -cnt[i])[:10]
+        print("    the ten most frequent types:  type, share of typed arrivals, reference rate (/s)")
+        for i in top:
+            print(f"      {names[i]:<9} {cnt[i] / total:7.4f} {ref[i]:10.4g}")
+    if st:
+        print(f"    in its own samples: rate {st.get('rate'):.4g}/s   branching ratio {st.get('sim_n_branch'):.4f}"
+              f"   largest rate {st.get('max_rate'):.4g}/s   first half / second half "
+              f"{st.get('first_half_over_second_half'):.3f}   kappa {st.get('kappa', nan):.4f}"
+              f" = {st.get('emitters', 0)} emitters"
+              + (f" x weight {st.get('weight'):.5f} (gain {st.get('gain'):.6g})" if c.get("gain_learned") and "weight" in st else "")
+              + f"   accepted proposals {st.get('accept_rate', nan):.3f}")
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -256,6 +308,24 @@ def main():
         print(f"  {g:<8} {tag:<13} {status_of(d)[:34]:<34} {num(row[0], 7, 3)} {num(row[1], 8, 3)} "
               f"{num(row[2], 8, 3)} {num(row[3], 6, 3)} {num(row[4], 7, 3)} {num(row[5], 6, 3)} {num(row[6], 7, 4)}")
     print()
+    # checkpoints whose prediction metrics follow several paths of clicked emitters (mimic6_v4)
+    multi = []
+    for g, d in groups:
+        tag = os.path.basename(d)
+        gen = load(os.path.join(d, f"genuine_{tag}.json")) or {}
+        if int(gen.get("label_paths") or 0) > 1:
+            multi.append((g, tag, gen))
+    if multi:
+        print("paths of clicked emitters in the prediction metrics above (a particle filter, resampled every chunk; "
+              "the metrics are those of the mixture over the paths):")
+        print(f"  {'model':<10} {'checkpoint':<13} {'paths':>5} {'chunk':>6} {'sd of a chunk log w':>20} "
+              f"{'log mean w - mean log w':>24} {'the same per event':>19}")
+        for g, tag, gen in multi:
+            print(f"  {g:<10} {tag:<13} {int(gen['label_paths']):>5} {int(gen.get('path_chunk_events') or 0):>6} "
+                  f"{num(gen.get('path_sd_per_chunk'), 20, 4)} {num(gen.get('path_gap_per_chunk'), 24, 5)} "
+                  f"{num(gen.get('path_gap_per_event'), 19, 7)}")
+        print("  (sd over the paths of the log-likelihood of a chunk; the gap is what one path loses on average, in nats)")
+        print()
     print("mean over checkpoints:")
     for g, rows in pred.items():
         m = [mean([r[i] for r in rows]) for i in range(7)]
@@ -338,6 +408,9 @@ def main():
             continue
         if c.get("model") == "mimic6":
             print_mimic6(g, tag, where, c, sim_stats(d))
+            continue
+        if c.get("model") in ("mimic6_exact", "mimic6_v4"):
+            print_mimic6_exact(g, tag, where, c, sim_stats(d))
             continue
         print(f"  {g} {tag}  [{where}]")
         print(f"    gain s {c.get('gain'):.5g}   dark rate {c.get('dark_rate'):.4g}/s   data rate {c.get('data_rate'):.4g}/s"

@@ -66,6 +66,10 @@ CAL_TOL="${CAL_TOL:-0.15}"
 # BESTK=1: when the calibration fails, the diagnostic rollout is run at the
 #   probed kappa whose rate came closest to the target (sf_bestk_r<seed>), in
 #   place of the kappa = 1 rollout.  The task still ends with STATUS=1.
+# FIXED_K=<kappa>: the rollouts are drawn at this kappa and the calibration is
+#   skipped (sf_r<seed>, as a calibrated run; the stage ends with STATUS=0).
+#   For a checkpoint whose calibration ended without a value and whose kappa is
+#   known from its probes.  Everything else is the calibrated run's.
 CAL_STEP="${CAL_STEP:-4.0}"
 BESTK="${BESTK:-0}"
 # STAGE: which part of a task this job runs.
@@ -167,7 +171,34 @@ M4_MEMORY_START="${M4_MEMORY_START:-0}"
 # field trace do not apply to it.
 M6_MEMORIES="${M6_MEMORIES:-1e-6,1e-5,1e-4,1e-3,1e-2,1e-1,1,10,100}"; M6_MEMORIES="${M6_MEMORIES//+/,}"
 M6_CLICK="${M6_CLICK:-1}"; export M6_CLICK                 # read by the settings check below
-ARMS=(intf-base intf-twin intf-full mimic2 mimic3 mimic4 mimic5 mimic6)
+# mimic6_exact (the user's name, 2026-12-16), tasks 25-27 -> mimic6_exact s1-3: mimic6 as
+# a whole number of emitters that each keep their own state
+# (volume_set_mtpp/models/mimic6_exact_decoder.py, train.py --decoder-type mimic6_exact).
+# The rates are the sums over the emitters, an arrival is the click of one emitter (drawn
+# with its rate of the arriving type) and the kick goes to all; no gain is learned.  It
+# reads M6_MEMORIES.  M6X_EMITTERS: the number of emitters, 0 (default) = the starting
+# gain of mimic6 for the coin, rounded.  Rollouts by Ogata thinning under a bound over a
+# window ahead; kappa = the number of emitters of the rollout over the trained number.
+# M6X_STATE_GB: memory the saved states of the backward sweep may take (lanes are swept
+# in groups that fit).  M6_CLICK, the M2_* and M4_* options and the field trace do not
+# apply to it.
+M6X_EMITTERS="${M6X_EMITTERS:-0}"; export M6X_EMITTERS     # read by the settings check below
+M6X_STATE_GB="${M6X_STATE_GB:-6}"
+# mimic6_v4 (the user's name, 2026-12-17), tasks 28-30 -> mimic6_v4 s1-3: mimic6_exact with
+# the kick as a drive pulse on every emitter (a rotation, the operation a controller can
+# apply) and several paths of clicked emitters in the streaming evaluator
+# (volume_set_mtpp/models/mimic6_v4_decoder.py, train.py --decoder-type mimic6_v4).  It
+# reads M6_MEMORIES, M6X_EMITTERS and M6X_STATE_GB as mimic6_exact does.  M6V4_PATHS: the
+# paths the evaluator follows side by side (a particle filter; training follows one path).
+# Since the rewrite of 2026-12-17 ("I wish the number of emitters to be learned for
+# mimic6_v4.  Please make sure that s is not fixed") the number of emitters is LEARNED: the
+# gain s of mimic6 is a parameter, round(s) emitters are stored and each carries the weight
+# s / round(s).  M6X_EMITTERS is where the gain starts (0 = the starting gain of mimic6).
+# M6V4_GAIN_CAP: the largest stored count as a multiple of the starting count (memory and
+# time grow with the count; beyond it the weight carries the rest).
+M6V4_PATHS="${M6V4_PATHS:-8}"; export M6V4_PATHS           # read by the settings check below
+M6V4_GAIN_CAP="${M6V4_GAIN_CAP:-4}"; export M6V4_GAIN_CAP  # read by the settings check below
+ARMS=(intf-base intf-twin intf-full mimic2 mimic3 mimic4 mimic5 mimic6 mimic6_exact mimic6_v4)
 T="${SGE_TASK_ID:-1}"
 case "$T" in ''|*[!0-9]*) T=1 ;; esac          # non-array submissions set SGE_TASK_ID=undefined
 AI=$(( (T - 1) / 3 ))
@@ -190,11 +221,15 @@ case "$ARM" in
              EXTRA="--decoder-type mimic5 --mimic2-memories $M2_MEMORIES" ;;
   mimic6)    EXTRA="--decoder-type mimic6 --mimic6-memories $M6_MEMORIES"
              [ "$M6_CLICK" = "0" ] && EXTRA="$EXTRA --mimic6-no-click" ;;
+  mimic6_exact) EXTRA="--decoder-type mimic6_exact --mimic6-memories $M6_MEMORIES --mimic6-emitters $M6X_EMITTERS --mimic6-state-gb $M6X_STATE_GB" ;;
+  mimic6_v4) EXTRA="--decoder-type mimic6_v4 --mimic6-memories $M6_MEMORIES --mimic6-emitters $M6X_EMITTERS --mimic6-state-gb $M6X_STATE_GB --mimic6-paths $M6V4_PATHS --mimic6-gain-cap $M6V4_GAIN_CAP" ;;
   *) echo "bad task id $T"; exit 2 ;;
 esac
 IS_M2=0; case "$ARM" in mimic2|mimic3|mimic5) IS_M2=1 ;; esac      # the arms of the mimic2 decoder
 IS_M4=0; case "$ARM" in mimic4) IS_M4=1 ;; esac             # the arm of the mimic4 decoder
 IS_M6=0; case "$ARM" in mimic6) IS_M6=1 ;; esac             # the arm of the mimic6 decoder
+IS_M6X=0; case "$ARM" in mimic6_exact|mimic6_v4) IS_M6X=1 ;; esac     # the arms with one state per emitter
+IS_M6V4=0; case "$ARM" in mimic6_v4) IS_M6V4=1 ;; esac      # the arm of the mimic6_v4 decoder
 export M2_ARM="$ARM"                                        # read by the settings check below
 EXTRA="$EXTRA --s2p2-layers 2 --ss2p2-wnorm-cap $ZMAX --target-rate -1 --tbptt --s2p2-scan --stateful-val"
 EXTRA="$EXTRA --split-mode day --split-days $SPLIT_DAYS --event-schema $SCHEMA"
@@ -208,6 +243,7 @@ CLOSED_SAMPLER="${CLOSED_SAMPLER:-thinning}"
 [ "$IS_M2" = 1 ] && SF_COMMON="$SF_COMMON --closed-sampler $CLOSED_SAMPLER"
 [ "$IS_M4" = 1 ] && SF_COMMON="$SF_COMMON --closed-sampler thinning"      # mimic4: Ogata thinning only
 [ "$IS_M6" = 1 ] && SF_COMMON="$SF_COMMON --closed-sampler thinning"      # mimic6: Ogata thinning only
+[ "$IS_M6X" = 1 ] && SF_COMMON="$SF_COMMON --closed-sampler thinning"     # mimic6_exact: Ogata thinning only
 SF_CAL="--calibrate-rate -1 --calibrate-split val --calibrate-probe-duration $ROLLOUT_DURATION --calibrate-final-tol $CAL_TOL --calibrate-bracket-step $CAL_STEP"
 
 cd "$REPO" || { echo "REPO_NOT_VISIBLE $REPO on $(hostname)"; exit 1; }
@@ -270,6 +306,32 @@ if a.decoder_type == "mimic2" and __import__("os").environ.get("M2_ARM") == "mim
     print("arm mimic4 resolved to the mimic2 decoder"); sys.exit(3)
 if (a.decoder_type == "mimic6") != (__import__("os").environ.get("M2_ARM") == "mimic6"):
     print(f"arm {__import__('os').environ.get('M2_ARM')} resolved to the decoder {a.decoder_type}"); sys.exit(3)
+if (a.decoder_type == "mimic6_exact") != (__import__("os").environ.get("M2_ARM") == "mimic6_exact"):
+    print(f"arm {__import__('os').environ.get('M2_ARM')} resolved to the decoder {a.decoder_type}"); sys.exit(3)
+if (a.decoder_type == "mimic6_v4") != (__import__("os").environ.get("M2_ARM") == "mimic6_v4"):
+    print(f"arm {__import__('os').environ.get('M2_ARM')} resolved to the decoder {a.decoder_type}"); sys.exit(3)
+if a.decoder_type in ("mimic6_exact", "mimic6_v4"):
+    import os
+    v4 = a.decoder_type == "mimic6_v4"
+    ok = (a.compensator == "closed" and a.count_untyped is True and a.model_name == a.decoder_type
+          and "compensator" in filled and "count_untyped" in filled and not a.mimic6_no_click
+          and int(a.mimic6_emitters) == int(os.environ.get("M6X_EMITTERS", "0"))
+          and (not v4 or int(a.mimic6_paths) == int(os.environ.get("M6V4_PATHS", "8")))
+          and (not v4 or float(a.mimic6_gain_cap) == float(os.environ.get("M6V4_GAIN_CAP", "4"))))
+    if v4:
+        # the number of emitters must be a parameter of the decoder this code builds
+        from volume_set_mtpp.models.mimic6_v4_decoder import Mimic6V4Decoder
+        ok = ok and bool(Mimic6V4Decoder.learn_gain) and bool(Mimic6V4Decoder.pulse)
+    print(f"decoder={a.decoder_type} model={a.model_name} compensator={a.compensator} count_untyped={a.count_untyped} "
+          f"colours=one_per_type memories_s={a.mimic6_memories} click_rule=one_emitter "
+          f"kick_rule={'drive_pulse' if v4 else 'added_amplitude'} eval_paths={int(a.mimic6_paths) if v4 else 1} "
+          f"number_of_emitters={('LEARNED_gain_cap_x' + format(float(a.mimic6_gain_cap), 'g')) if v4 else 'fixed'} "
+          f"emitters{'_start' if v4 else ''}={a.mimic6_emitters or 'starting_gain_of_mimic6'} amplitudes={'float64' if a.mimic6_ens_double else 'float32'} "
+          f"ckpt={a.mimic6_ckpt} state_gb={a.mimic6_state_gb} time_quantum_s={a.mimic6_time_quantum} "
+          f"branch_table={a.mimic6_branch_table} branch_network={a.mimic6_branch_network} fill={a.mimic6_fill} "
+          f"event_schema={a.event_schema} split={a.split_mode}:{a.split_days} "
+          f"from_decoder_defaults={'+'.join(filled) or 'none'} ok={ok}")
+    sys.exit(0 if ok else 3)
 if a.decoder_type == "mimic6":
     import os
     click = not bool(a.mimic6_no_click)
@@ -333,6 +395,8 @@ if [ "${RUN_TESTS:-0}" = "1" ]; then
   TESTFILE=tests/test_ss2p2i.py; [ "$IS_M2" = 1 ] && TESTFILE=tests/test_mimic2.py
   [ "$IS_M4" = 1 ] && TESTFILE=tests/test_mimic4.py
   [ "$IS_M6" = 1 ] && TESTFILE=tests/test_mimic6.py
+  [ "$IS_M6X" = 1 ] && TESTFILE=tests/test_mimic6_exact.py
+  [ "$IS_M6V4" = 1 ] && TESTFILE=tests/test_mimic6_v4.py
   python3 -u "$TESTFILE" > "$B/tests.log" 2>&1; TEST_RC=$?
   tail -2 "$B/tests.log" | tee -a "$ML"
   [ "$TEST_RC" -eq 0 ] || fail tests "$TEST_RC"
@@ -356,8 +420,8 @@ python3 -u -m volume_set_mtpp.training.train --data-dir "$DATA" --max-files "$MA
 TRAIN_RC=$?
 log "TRAIN_RC=$TRAIN_RC"
 { [ "$TRAIN_RC" -eq 0 ] && [ -s "$CKPT" ]; } || { tail -25 "$B/train.log" | tee -a "$ML"; fail train "$TRAIN_RC"; }
-grep -E "Loaded compact store|Target rate|ss2p2i settings|mimic2 settings|mimic2 sorter|mimic2 field|mimic4 settings|mimic4 emitters|mimic6 settings|mimic6 colours|Interference channel|Rate ceiling|Compensator|Stateful validation:" "$B/train.log" | cut -c1-600 | tee -a "$ML"
-if [ "$IS_M2" = 1 ] || [ "$IS_M4" = 1 ] || [ "$IS_M6" = 1 ]; then grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-2400 | tee -a "$ML"
+grep -E "Loaded compact store|Target rate|ss2p2i settings|mimic2 settings|mimic2 sorter|mimic2 field|mimic4 settings|mimic4 emitters|mimic6 settings|mimic6 colours|mimic6_exact settings|mimic6_exact emitters|mimic6_v4 settings|mimic6_v4 emitters|Interference channel|Rate ceiling|Compensator|Stateful validation:" "$B/train.log" | cut -c1-600 | tee -a "$ML"
+if [ "$IS_M2" = 1 ] || [ "$IS_M4" = 1 ] || [ "$IS_M6" = 1 ] || [ "$IS_M6X" = 1 ]; then grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-2400 | tee -a "$ML"
 else grep -E "Average (train|validation) loss|CHANNEL\[" "$B/train.log" | tail -4 | cut -c1-600 | tee -a "$ML"; fi
 python3 -c "
 import json, sys
@@ -378,8 +442,13 @@ if c.get('decoder_type') == 'mimic6':
     keys = ('decoder_type', 'model_name', 'compensator', 'count_untyped_arrivals', 'mimic6_memories', 'mimic6_click',
             'mimic6_time_quantum', 'mimic6_branch_table', 'mimic6_branch_network', 'mimic6_fill', 'event_schema',
             'split_mode', 'split_days', 'target_rate', 's2p2_consistent_query')
+if c.get('decoder_type') in ('mimic6_exact', 'mimic6_v4'):
+    keys = ('decoder_type', 'model_name', 'compensator', 'count_untyped_arrivals', 'mimic6_memories', 'mimic6_emitters',
+            'mimic6_paths', 'mimic6_gain_cap', 'mimic6_ens_single', 'mimic6_ckpt', 'mimic6_state_bytes', 'mimic6_time_quantum', 'mimic6_branch_table',
+            'mimic6_branch_network', 'mimic6_fill', 'event_schema', 'split_mode', 'split_days', 'target_rate',
+            's2p2_consistent_query')
 out = {k: c.get(k) for k in keys}
-if c.get('decoder_type') == 'mimic6':
+if c.get('decoder_type') in ('mimic6', 'mimic6_exact', 'mimic6_v4'):
     sc = c.get('mimic6_init_scales') or {}
     out['mimic6_start'] = {'gain': sc.get('gain'), 'reference_share': sc.get('reference_share'),
                            'branching_start': sc.get('branching_start')}
@@ -459,7 +528,10 @@ for R in $ROLLOUT_SEEDS; do
   if [ "$ROLLOUT_BATCH" = "1" ]; then log "SF $(date) rollout_seeds=$SEEDS_CSV (one batch after the calibration)"
   else log "SF $(date) rollout_seed=$R"; fi
   if [ -z "$KAPPA" ]; then
-    if [ "$ROLLOUT_BATCH" = "1" ]; then sf_run_batch "$B/sf_r$R.log" "$SEEDS_CSV" $SF_CAL $TRACE_FLAGS; SF_RC=$?
+    if [ -n "${FIXED_K:-}" ]; then
+      log "FIXED_K $(date) rollout_seeds=$SEEDS_CSV kappa=$FIXED_K (calibration skipped; constant supplied by caller)"
+      sf_run_batch "$B/sf_r$R.log" "$SEEDS_CSV" --fixed-k "$FIXED_K" $TRACE_FLAGS; SF_RC=$?
+    elif [ "$ROLLOUT_BATCH" = "1" ]; then sf_run_batch "$B/sf_r$R.log" "$SEEDS_CSV" $SF_CAL $TRACE_FLAGS; SF_RC=$?
     else sf_run "$B/sf_r$R" "$R" $SF_CAL $TRACE_FLAGS; SF_RC=$?; fi
     if [ "$SF_RC" -ne 0 ]; then
       tail -25 "$B/sf_r$R.log" | tee -a "$ML"
@@ -480,7 +552,10 @@ for R in $ROLLOUT_SEEDS; do
       fail "sf_r$R" 1
     fi
     KAPPA="$(kappa_of "$B/sf_r$R/stylized_facts_${TAG}.json")" || fail "kappa_r$R" 1
-    if [ "$ROLLOUT_BATCH" = "1" ]; then log "KAPPA=$KAPPA (calibrated once on the val split; rollout seeds $SEEDS_CSV drawn in one batch)"
+    if [ "$ROLLOUT_BATCH" = "1" ]; then
+      if [ -n "${FIXED_K:-}" ]; then KNOTE="fixed by the caller (FIXED_K), calibration skipped"
+      else KNOTE="calibrated once on the val split"; fi
+      log "KAPPA=$KAPPA ($KNOTE; rollout seeds $SEEDS_CSV drawn in one batch)"
     else log "KAPPA=$KAPPA (calibrated once on the val split; reused for the other rollout seeds)"; fi
   else
     sf_run "$B/sf_r$R" "$R" --fixed-k "$KAPPA" || { tail -25 "$B/sf_r$R.log" | tee -a "$ML"; fail "sf_r$R" 1; }

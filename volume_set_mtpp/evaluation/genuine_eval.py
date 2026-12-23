@@ -13,6 +13,7 @@ is head-agnostic and fair across the whole comparison.
 from __future__ import annotations
 
 import argparse
+from types import SimpleNamespace
 import json
 import math
 from pathlib import Path
@@ -198,9 +199,146 @@ def _first_chunk_states(decoder, im, ts, init, it=None):
     return out_s, out_l
 
 
+def _systematic(weights: torch.Tensor) -> torch.Tensor:
+    """Systematic resampling, row by row: weights [Z, P] (rows sum to 1) -> indices [Z, P]."""
+    Z, P = weights.shape
+    pos = (torch.rand(Z, 1, device=weights.device, dtype=weights.dtype)
+           + torch.arange(P, device=weights.device, dtype=weights.dtype)) / P
+    return torch.searchsorted(weights.cumsum(dim=1).contiguous(), pos.contiguous()).clamp(max=P - 1)
+
+
+def _path_mixture(out, im, valid, P: int, count_untyped: bool):
+    """The predictive quantities of a chunk from P paths of clicked emitters per zone
+    (lanes z P + p of `out`): a particle filter inside the chunk.
+
+    The weight of a path before arrival n is its likelihood of the arrivals before n in the
+    chunk (the rate of the observed type times the survival of the gap, at every arrival);
+    the paths start a chunk with equal weights.  Per arrival [Z, N]: log_time (the log
+    density of its time under the mixture), log_mark [Z, N, K] (the log probabilities of the
+    types given the time), u (the integrated hazard of the mixture, Exp(1) under the model)
+    and e_dt (None without a grid).  tot [Z, P]: the log-likelihood of the chunk along every
+    path; log mean exp of it over the paths is the sum over the arrivals of the mixture's
+    log densities."""
+    Z, N, K = im.shape
+    R = out.rates.view(Z, P, N, K)
+    comp = out.comp.view(Z, P, N)
+    typed = im.sum(dim=-1) > 0
+    tgt = im.argmax(dim=-1)
+    log_R = torch.log(R)
+    lam = R.sum(dim=-1)
+    Re = log_R.gather(-1, tgt.view(Z, 1, N, 1).expand(Z, P, N, 1)).squeeze(-1)
+    untyped = torch.log(lam) if count_untyped else torch.zeros_like(lam)
+    lw = (torch.where(typed.unsqueeze(1), Re, untyped) - comp) * valid.unsqueeze(1).to(comp.dtype)
+    cum = lw.cumsum(dim=2)
+    before = torch.cat([torch.zeros_like(cum[:, :, :1]), cum[:, :, :-1]], dim=2)
+    logW = before - torch.logsumexp(before, dim=1, keepdim=True)              # weights before every arrival
+    surv = logW - comp                                                         # log W_p exp(-Lambda_p)
+    mix = torch.logsumexp(surv.unsqueeze(-1) + log_R, dim=1)                   # [Z, N, K]
+    log_time = torch.logsumexp(mix, dim=-1)
+    e_dt = None
+    if getattr(out, "e_dt", None) is not None:
+        e_dt = (logW.exp() * out.e_dt.view(Z, P, N)).sum(dim=1)
+    return SimpleNamespace(log_time=log_time, log_mark=mix - log_time.unsqueeze(-1),
+                           u=-torch.logsumexp(surv, dim=1), e_dt=e_dt, tot=cum[:, :, -1])
+
+
+def _streaming_metrics_ensemble(model, td, mk, zones, K, device, dt_horizon: float, dt_grid: int,
+                                dt_grid_min: float, chunk_events: int, n_steps: int, n_expected: int,
+                                paths: int = 1):
+    """streaming_metrics for a decoder that keeps one state per emitter
+    (mimic6_exact, mimic6_v4).  State carried across chunks; per arrival the
+    pooled type rates at the left limit, the closed-form compensator of the
+    gap and E[gap] from the survival curve on the grid of
+    _closed_gap_metrics.
+
+    paths = 1: one lane per zone, everything along one drawn path of clicked
+    emitters.  paths = P > 1: P lanes per zone that see the same arrivals and
+    draw their own paths, a particle filter (_path_mixture): every quantity is
+    that of the mixture over the paths, weighted by their likelihood so far,
+    and the paths are resampled with those weights at the end of every chunk.
+    The sum of the reported log densities is then an estimate of the
+    log-likelihood of the record whose exponential is unbiased, and it tends
+    to the exact value as P grows.  Also returned: the spread of the chunk
+    log-likelihood over the paths and the gap between log mean and mean log
+    (what one path loses on average)."""
+    dec = model.decoder
+    dec.count_untyped = bool(getattr(model, "count_untyped", False))
+    w = torch.float32 if device.type == "mps" else torch.float64
+    P = max(1, int(paths))
+    Z = len(zones)
+    grid = None
+    if dt_grid > 0:
+        grid = torch.logspace(math.log10(min(dt_grid_min, 1e-7)), math.log10(dt_horizon),
+                              max(int(dt_grid), 96), device=device, dtype=w)
+    n_ev = correct = 0
+    nll_sum = time_nll_sum = dt_err_sum = logdt_err_sum = 0.0
+    gap_sum = sd_sum = one_path_sum = 0.0
+    n_chunks = 0
+    u_all = []
+    carried = None
+    with torch.no_grad():
+        for t in range(n_steps):
+            im, it, valid = _chunk_batch(td, mk, zones, t, chunk_events, K, device)
+            it = _snap(dec, it)
+            if P > 1:
+                rp = lambda x: x.repeat_interleave(P, dim=0)                   # lane z P + p
+                out = dec.window_terms(rp(im), rp(it), carried, valid=rp(valid), grid=grid)
+                ev = (im.sum(dim=-1) > 0) & valid
+                tgt = im.argmax(dim=-1)
+                mx = _path_mixture(out, im, valid, P, dec.count_untyped)
+                lg, tg = mx.log_mark[ev], tgt[ev]
+                correct += (lg.argmax(dim=1) == tg).sum().item()
+                nll_sum += -lg.gather(1, tg.unsqueeze(1)).sum().item()
+                if grid is not None:
+                    e_dt = mx.e_dt.clamp(min=1e-6, max=2.0 * dt_horizon)
+                    dt_c = it.to(w).clamp_min(1e-8)
+                    dt_err_sum += (e_dt - dt_c).abs()[ev].sum().item()
+                    logdt_err_sum += (torch.log(e_dt) - torch.log(dt_c)).abs()[ev].sum().item()
+                time_nll_sum += (-mx.log_time)[ev].sum().item()
+                u_all.append(mx.u[ev].float().cpu())
+                n_ev += int(ev.sum().item())
+                live = valid.any(dim=1)                                        # zones that still have arrivals
+                lme = torch.logsumexp(mx.tot, dim=1) - math.log(P)
+                gap_sum += (lme - mx.tot.mean(dim=1))[live].sum().item()
+                sd_sum += mx.tot.std(dim=1)[live].sum().item()
+                one_path_sum += -mx.tot.mean(dim=1)[live].sum().item()
+                n_chunks += int(live.sum().item())
+                idx = _systematic(torch.softmax(mx.tot, dim=1))                # resample the paths of every zone
+                D = out.carry.shape[-1]
+                carried = out.carry.view(Z, P, D).gather(1, idx.unsqueeze(-1).expand(-1, -1, D)).reshape(Z * P, D)
+                continue
+            out = dec.window_terms(im, it, carried, valid=valid, grid=grid)
+            ev = (im.sum(dim=-1) > 0) & valid
+            tgt = im.argmax(dim=-1)
+            lam_ev = out.rates.sum(dim=-1).clamp_min(1e-8)
+            lg, tg = torch.log(out.rates)[ev], tgt[ev]
+            correct += (lg.argmax(dim=1) == tg).sum().item()
+            nll_sum += F.cross_entropy(lg, tg, reduction="sum").item()
+            if grid is not None:
+                e_dt = out.e_dt.clamp(min=1e-6, max=2.0 * dt_horizon)
+                dt_c = it.to(w).clamp_min(1e-8)
+                dt_err_sum += (e_dt - dt_c).abs()[ev].sum().item()
+                logdt_err_sum += (torch.log(e_dt) - torch.log(dt_c)).abs()[ev].sum().item()
+            time_nll_sum += (-torch.log(lam_ev) + out.comp)[ev].sum().item()
+            u_all.append(out.comp[ev].float().cpu())
+            n_ev += int(ev.sum().item())
+            carried = out.carry
+    if n_ev != n_expected:
+        raise RuntimeError(f"streaming evaluator lost events: scored {n_ev} of {n_expected}")
+    res = dict(n_ev=n_ev, n_expected=n_expected, correct=correct, nll_sum=nll_sum,
+               time_nll_sum=time_nll_sum, dt_err_sum=dt_err_sum, logdt_err_sum=logdt_err_sum,
+               u=torch.cat(u_all).numpy() if u_all else np.array([]), lanes=Z * P, paths=P)
+    if P > 1 and n_chunks > 0:
+        res.update(path_chunks=n_chunks, path_chunk_events=int(chunk_events),
+                   path_sd_per_chunk=sd_sum / n_chunks,                # sd over paths of a chunk's log-likelihood
+                   path_gap_per_chunk=gap_sum / n_chunks,              # log mean w - mean log w over the paths
+                   path_gap_sum=gap_sum, path_one_path_nll_sum=one_path_sum)
+    return res
+
+
 def streaming_metrics(model, dataset, batch_size: int, device,
                       dt_horizon: float, dt_grid: int, chunk_events: int = 1024,
-                      dt_grid_min: float = 1e-4, lanes: int = 0, max_chunks: int = 0):
+                      dt_grid_min: float = 1e-4, lanes: int = 0, max_chunks: int = 0, paths: int = 0):
     """Score EVERY event of the test split, losslessly, with carried state.
 
     Iterates the split's RAW zones (one contiguous test segment per source
@@ -242,6 +380,18 @@ def streaming_metrics(model, dataset, batch_size: int, device,
     n_steps = max((hi - lo + chunk_events - 1) // chunk_events for lo, hi in zones)
     print(f"STREAMING zones={n_zones} events={n_events} genuine={n_expected} "
           f"chunks/lane<= {n_steps} chunk={chunk_events}", flush=True)
+
+    if getattr(model.decoder, "ensemble_window", False):
+        # one state per emitter (mimic6_exact): the decoder scores every chunk itself
+        if lanes > n_zones:
+            print("STREAMING lanes: this decoder draws the clicked emitter at every arrival, so the state "
+                  "carried into a chunk exists only once the walk has reached it; scoring one lane per zone",
+                  flush=True)
+        n_paths = int(paths) if int(paths or 0) > 0 else int(getattr(model.decoder, "eval_paths", 1))
+        print(f"STREAMING paths of clicked emitters per zone: {n_paths}"
+              + (" (a particle filter, resampled at every chunk)" if n_paths > 1 else " (one drawn path)"), flush=True)
+        return _streaming_metrics_ensemble(model, td, mk, zones, K, device, dt_horizon, dt_grid, dt_grid_min,
+                                           chunk_events, n_steps, n_expected, paths=n_paths)
 
     init = None                                 # per-lane start state; None = every lane cold
     if lanes > n_zones:
@@ -408,6 +558,11 @@ def main():
                          "started from the state the one-lane walk carries to its first chunk, so "
                          "the metrics are those of one lane per zone and only the number of "
                          "sequential steps changes. 0 or 1 = one lane per zone (default)")
+    ap.add_argument("--label-paths", type=int, default=0,
+                    help="streaming, decoders with one state per emitter (mimic6_exact, mimic6_v4): paths "
+                         "of clicked emitters followed side by side per zone (a particle filter, resampled "
+                         "at every chunk). 0 = the decoder's own number (1 for mimic6_exact, the trained "
+                         "setting for mimic6_v4)")
     ap.add_argument("--stream-max-chunks", type=int, default=0,
                     help="streaming: score only the first N chunks of every zone (a check of the "
                          "evaluator on a short stretch, not a result); 0 = all")
@@ -445,7 +600,8 @@ def main():
         agg = streaming_metrics(model, test_loader.dataset, args.batch_size, device,
                                 args.dt_horizon, args.dt_grid_points,
                                 chunk_events=args.seq_length, dt_grid_min=args.dt_grid_min,
-                                lanes=args.stream_lanes, max_chunks=args.stream_max_chunks)
+                                lanes=args.stream_lanes, max_chunks=args.stream_max_chunks,
+                                paths=args.label_paths)
         ne = max(agg["n_ev"], 1)
         u = agg["u"]
         res = {"label": args.label, "checkpoint": args.checkpoint, "evaluator": "streaming",
@@ -463,6 +619,16 @@ def main():
                "mark_head": cfg.get("mark_head", "bernoulli"),
                "dt_grid": {"min": args.dt_grid_min, "horizon": args.dt_horizon, "points": args.dt_grid_points},
                "stream_lanes": int(agg["lanes"])}
+        if int(agg.get("paths", 1)) > 1:
+            # several paths of clicked emitters: the numbers above are those of the mixture over the paths
+            res["label_paths"] = int(agg["paths"])
+            res["path_chunk_events"] = int(agg["path_chunk_events"])
+            res["path_sd_per_chunk"] = agg["path_sd_per_chunk"]
+            res["path_gap_per_chunk"] = agg["path_gap_per_chunk"]
+            res["path_gap_per_event"] = agg["path_gap_sum"] / ne
+            res["one_path_nll_per_event"] = agg["path_one_path_nll_sum"] / ne    # mean over the paths of -log w
+        elif "paths" in agg:
+            res["label_paths"] = 1
         if args.stream_max_chunks > 0:
             res["stream_max_chunks"] = int(args.stream_max_chunks)       # a short-stretch check, not a result
         print(json.dumps(res, indent=2), flush=True)

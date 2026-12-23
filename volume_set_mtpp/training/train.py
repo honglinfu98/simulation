@@ -6,6 +6,7 @@ Supports both Mac (CPU/MPS) and CUDA devices.
 import os
 import sys
 import json
+import math
 import argparse
 import time
 import csv
@@ -208,6 +209,8 @@ def train_epoch_tbptt(model, train_loader, optimizer, device, epoch, writer=None
         # LGM additionally carries its M ground accumulators: [B, L*H + M].
         packed = model._last_final_state
         if E > 0:
+            # mimic6_v4: the stored emitters follow the learned gain, so the width may have changed
+            E = int(getattr(dec, 'carry_extra_dim', E))
             carried = torch.cat([packed[:, :L * H], packed[:, -E:]], dim=1)
         elif getattr(dec, 'is_lgm', False):
             carried = torch.cat([packed[:, :L * H], packed[:, -dec.M:]], dim=1)
@@ -331,8 +334,18 @@ MIMIC2_DEFAULTS = {'compensator': 'closed', 'count_untyped': True, 'ss2p2_wnorm_
 # mimic6 (the user's name, 2026-12-14): colour = type, one light of 68 colours behind a prism
 # (mimic6_decoder.py).  A decoder of its own: decoder_type = model_name = 'mimic6'; closed-form
 # compensator, every arrival scored.
+# mimic6_exact (the user's name, 2026-12-16): mimic6 as a whole number of emitters that each
+# keep their own state; an arrival is the click of one of them (mimic6_exact_decoder.py).  A
+# decoder of its own: decoder_type = model_name = 'mimic6_exact'; closed-form compensator, every
+# arrival scored.  It reads the --mimic6-* options (the click cannot be switched off).
+# mimic6_v4 (the user's name, 2026-12-17): mimic6_exact with the kick as a drive pulse (a
+# rotation, the one operation a controller can apply), several paths of clicked emitters in
+# the streaming evaluator, and a LEARNED number of emitters: the gain s of mimic6 is a
+# parameter again, round(s) emitters are stored and each carries the weight s / round(s)
+# (mimic6_v4_decoder.py).  decoder_type = model_name = 'mimic6_v4'.
 DECODER_DEFAULTS = {'ss2p2i': INTF_DEFAULTS, 'mimic2': MIMIC2_DEFAULTS, 'mimic4': MIMIC2_DEFAULTS,
-                    'mimic6': MIMIC2_DEFAULTS}
+                    'mimic6': MIMIC2_DEFAULTS, 'mimic6_exact': MIMIC2_DEFAULTS, 'mimic6_v4': MIMIC2_DEFAULTS}
+ENSEMBLE_DECODERS = ('mimic6_exact', 'mimic6_v4')      # one state per emitter (mimic6_exact_decoder.py)
 # mimic3 (the user's name, 2026-12-03): the mimic2 decoder with centred jumps in every mode
 # (M6c), the reference amplitude in the type rates (M3h) and the state after a click of
 # homodyne counting (M6h).  It is a name for one setting of that decoder: the configuration
@@ -622,6 +635,27 @@ def build_parser():
     parser.add_argument('--mimic6-time-quantum', type=float, default=1e-6,
                         help='--decoder-type mimic6: clock tick of the feed in seconds; observed gaps '
                              'are rounded to it (0 = off)')
+    parser.add_argument('--mimic6-emitters', type=int, default=0,
+                        help='--decoder-type mimic6_v4: where the learned gain starts.  '
+                             '--decoder-type mimic6_exact: the number of emitters (fixed, not learned). '
+                             '0 = the starting gain of mimic6 for this data (--mimic6-fill), rounded')
+    parser.add_argument('--mimic6-ens-double', action='store_true',
+                        help='--decoder-type mimic6_exact: keep the amplitudes of the emitters in float64 '
+                             '(default float32; the rates and compensators are float64 either way)')
+    parser.add_argument('--mimic6-ckpt', type=int, default=32,
+                        help='--decoder-type mimic6_exact: arrivals between two saved states of the backward '
+                             'sweep (memory against recomputation; the result does not depend on it)')
+    parser.add_argument('--mimic6-state-gb', type=float, default=6.0,
+                        help='--decoder-type mimic6_exact: memory in GB that the saved states of the lanes '
+                             'swept together may take (fewer lanes at a time when they would not fit)')
+    parser.add_argument('--mimic6-gain-cap', type=float, default=4.0,
+                        help='--decoder-type mimic6_v4: the learned gain s sets the number of stored emitters, '
+                             'round(s); this is the largest count as a multiple of the starting count (memory '
+                             'and time grow with the count).  Beyond it the gain keeps moving and a stored '
+                             'emitter carries a weight above 1.')
+    parser.add_argument('--mimic6-paths', type=int, default=8,
+                        help='--decoder-type mimic6_v4: paths of clicked emitters the streaming evaluator '
+                             'follows side by side (a particle filter; training follows one path)')
     parser.add_argument('--quad-nodes', type=int, default=8,
                         help='quadrature nodes per gap in training')
     parser.add_argument('--quad-nodes-eval', type=int, default=32,
@@ -639,7 +673,7 @@ def build_parser():
     parser.add_argument('--no-count-untyped', dest='count_untyped', action='store_false', default=None,
                         help='sum log lambda over typed arrivals only')
     parser.add_argument('--decoder-type',
-                        choices=['hawkes', 'rmtpp', 's2p2', 'ss2p2', 'ss2p2i', 'mimic2', 'mimic3', 'mimic4', 'mimic5', 'mimic6', 'lgm', 'lstm', 'sahp', 'ct-lstm', 'pct-lstm', 'pct-s2p2', 'dec-s2p2', 'mex-s2p2', 'ptp-s2p2', 's2p2-pub'],
+                        choices=['hawkes', 'rmtpp', 's2p2', 'ss2p2', 'ss2p2i', 'mimic2', 'mimic3', 'mimic4', 'mimic5', 'mimic6', 'mimic6_exact', 'mimic6_v4', 'lgm', 'lstm', 'sahp', 'ct-lstm', 'pct-lstm', 'pct-s2p2', 'dec-s2p2', 'mex-s2p2', 'ptp-s2p2', 's2p2-pub'],
                         default='hawkes',
                         help='Decoder/backbone: SS2P2 (ours), or baselines: S2P2 diagonal SSM, '
                              'faithful published S2P2 (s2p2-pub: complex DPLR, per-type '
@@ -652,7 +686,11 @@ def build_parser():
                              'even or odd under the exchange of bid and ask, twice the modes); stored as '
                              'decoder_type mimic2, model_name mimic5.  mimic6 = colour = type: one light of '
                              '68 colours behind a prism, a reference amplitude per colour, the memories of '
-                             'mimic3 for every colour (mimic6_decoder.py)')
+                             'mimic3 for every colour (mimic6_decoder.py).  mimic6_exact = mimic6 as a whole '
+                             'number of emitters that each keep their own state, an arrival being the click '
+                             'of one of them (mimic6_exact_decoder.py).  mimic6_v4 = mimic6_exact with '
+                             'the kick as a drive pulse (a rotation) and several paths of clicked emitters '
+                             'in the evaluator (mimic6_v4_decoder.py)')
     parser.add_argument('--pub-state-dim', type=int, default=64,
                         help='Complex state dim P per layer for --decoder-type s2p2-pub')
     parser.add_argument('--pub-layers', type=int, default=2,
@@ -753,8 +791,30 @@ def main():
               f"state after a click={'C6' if not args.mimic6_no_click else 'none (kicks only)'}, "
               f"time quantum {args.mimic6_time_quantum} s "
               f"(decoder defaults used for: {', '.join(filled) or 'none'})")
+    elif args.decoder_type in ENSEMBLE_DECODERS:
+        dt_name = args.decoder_type
+        if args.compensator != 'closed':
+            raise SystemExit(f'--decoder-type {dt_name} has a closed-form compensator; --compensator must be closed')
+        if args.mimic6_no_click:
+            raise SystemExit(f'--decoder-type {dt_name} applies the click to one emitter; --mimic6-no-click '
+                             'contradicts it (the arm without a click is --decoder-type mimic6 --mimic6-no-click)')
+        if dt_name == 'mimic6_v4' and int(args.mimic6_paths) < 1:
+            raise SystemExit('--mimic6-paths must be at least 1')
+        if dt_name == 'mimic6_v4' and float(args.mimic6_gain_cap) < 1.0:
+            raise SystemExit('--mimic6-gain-cap must be at least 1')
+        kick_txt = ('the kick is a drive pulse on every emitter (a rotation), the evaluator follows '
+                    f'{int(args.mimic6_paths)} paths of clicked emitters, the gain s is LEARNED and round(s) '
+                    f'emitters are stored (at most {float(args.mimic6_gain_cap):g} times the starting count), each '
+                    'with the weight s / round(s)' if dt_name == 'mimic6_v4' else 'the kick goes to all')
+        print(f"{dt_name} settings: model name={args.model_name}, compensator={args.compensator}, "
+              f"count_untyped={args.count_untyped}, mimic6 as an ensemble (every emitter keeps its state, an "
+              f"arrival is the click of one emitter, {kick_txt}), emitters="
+              f"{args.mimic6_emitters or 'the starting gain of mimic6'}, memories of every colour="
+              f"{args.mimic6_memories} s, amplitudes in {'float64' if args.mimic6_ens_double else 'float32'}, "
+              f"saved state every {args.mimic6_ckpt} arrivals, time quantum {args.mimic6_time_quantum} s "
+              f"(decoder defaults used for: {', '.join(filled) or 'none'})")
     elif args.compensator == 'closed':
-        raise SystemExit('--compensator closed needs --decoder-type mimic2, mimic4 or mimic6')
+        raise SystemExit('--compensator closed needs --decoder-type mimic2, mimic4, mimic6, mimic6_exact or mimic6_v4')
 
     # Set random seeds for reproducibility
     torch.manual_seed(args.seed)
@@ -835,7 +895,7 @@ def main():
         'compensator': args.compensator,
         'quad_nodes': args.quad_nodes,
         'quad_nodes_eval': args.quad_nodes_eval,
-        's2p2_consistent_query': bool(args.consistent_query or args.decoder_type in ('ss2p2i', 'mimic2', 'mimic4', 'mimic6')),
+        's2p2_consistent_query': bool(args.consistent_query or args.decoder_type in ('ss2p2i', 'mimic2', 'mimic4', 'mimic6', 'mimic6_exact', 'mimic6_v4')),
         'stateful_val': args.stateful_val,
         'count_untyped_arrivals': args.count_untyped,
         'intf_mode': args.intf_mode,
@@ -862,6 +922,12 @@ def main():
         'mimic6_fill': args.mimic6_fill,
         'mimic6_click': not bool(args.mimic6_no_click),     # C6 of mimic6_decoder.py
         'mimic6_time_quantum': args.mimic6_time_quantum,
+        'mimic6_emitters': int(args.mimic6_emitters),        # mimic6_exact; 0 is replaced by the count below
+        'mimic6_ens_single': not bool(args.mimic6_ens_double),
+        'mimic6_ckpt': int(args.mimic6_ckpt),
+        'mimic6_state_bytes': float(args.mimic6_state_gb) * 1e9,
+        'mimic6_paths': int(args.mimic6_paths),              # mimic6_v4: paths in the streaming evaluator
+        'mimic6_gain_cap': float(args.mimic6_gain_cap),      # mimic6_v4: largest stored count over the starting count
         'potential_head': args.potential_head,
         'trust_region_cap': args.trust_region_cap,
         'trust_region_k': args.trust_region_k,
@@ -1006,11 +1072,11 @@ def main():
 
     # mimic6: colour = type.  The starting reference rate and kick unit of every colour come
     # from the rate of its type on the TRAIN split (no leakage); saved with the checkpoint.
-    if args.decoder_type == 'mimic6':
+    if args.decoder_type in ('mimic6',) + ENSEMBLE_DECODERS:
         from volume_set_mtpp.models.mimic6_decoder import mimic6_init_scales
         ds = getattr(train_loader, 'dataset', None)
         if ds is None or not hasattr(ds, 'zones'):
-            raise SystemExit('--decoder-type mimic6 needs the train dataset to expose its zones')
+            raise SystemExit(f'--decoder-type {args.decoder_type} needs the train dataset to expose its zones')
         counts, n_all = scored_type_counts(ds, event_mapping.num_events)
         split_rate = float(ds.split_rate()) if hasattr(ds, 'split_rate') else float(args.target_rate)
         seconds = n_all / max(split_rate, 1e-9)                       # arrivals / (arrivals per second) of the split
@@ -1028,6 +1094,18 @@ def main():
               f"(share {sc['reference_share']:.4f} of each type's rate, starting branching ratio {sc['branching_start']:.4f}), "
               f"table units alpha {min(sc['alpha']):.3g} .. {max(sc['alpha']):.3g}, "
               f"kick units {min(sc['kick_unit']):.3g} .. {max(sc['kick_unit']):.3g}")
+        if args.decoder_type in ENSEMBLE_DECODERS:
+            # the count the decoder will take: the one given, or the starting gain of mimic6, rounded
+            emit = int(args.mimic6_emitters) if int(args.mimic6_emitters) > 0 else max(1, int(round(sc['gain'])))
+            config['mimic6_emitters'] = emit
+            learned = args.decoder_type == 'mimic6_v4'
+            how = (f"the START of the learned gain; round(gain) emitters are stored, at most "
+                   f"{int(math.ceil(float(args.mimic6_gain_cap) * emit))}; " if learned else "fixed; ")
+            print(f"{args.decoder_type} emitters: {emit} ({how}"
+                  f"{'given' if int(args.mimic6_emitters) > 0 else 'the init gain above, rounded'}), "
+                  f"one state of {1 + event_mapping.num_events * n_mem} amplitudes each, "
+                  f"{emit * (1 + event_mapping.num_events * n_mem)} numbers per lane; the table and kick units "
+                  f"above are multiplied by {(sc['gain'] / emit) ** 0.5:.4g}")
         with open(config_path, 'w') as f:
             json.dump(config, f, indent=2)
 
