@@ -3,28 +3,34 @@ A generative model of limit-order-book (LOB) order flow has two jobs: to
 score the time and type of the next event given the history, and to roll
 forward on its own samples without leaving the real process. Neural point
 processes do the first well, but in closed loop their self-excitation
-compounds, and a decoder without a rate bound has no exact sampler. The
-Stable State-Space Point Process (\ssppp{}) is a decoder on the \sppp{}
-state-space backbone with three parts. A softmin-bounded rate head has a
-closed-form intensity ceiling, so event counts over any finite horizon are
-dominated by a Poisson count and thinning under the ceiling is exact. An
-interference channel adds to the rate the squared length of a small signed
-state into which each arrival deposits a learned amplitude. Flow in one
-direction adds before the square and balanced flow cancels, a pairwise
-effect that no sum over single arrivals expresses, and centering each
-deposit by the mark head's prediction makes the pairwise terms mean-zero on
-the model's own samples. A soft-max mark head leaves the total rate
-unchanged at a fixed state. Training integrates the compensator of every
-gap by quadrature on the same function that the sampler evaluates, and
-carries the state across windows. On Coinbase ETH order flow, \ssppp{}
-lowers the test NLL from $-0.87$ for our earlier configuration and $-0.84$
-for the best baseline to $-1.31$, and the KS distance of its rescaled gaps
-from $0.21$ to $0.03$. Its calibrated roll-outs have a Fano factor of event
-counts within $0.9$ to $2.7$ times the real one at scales from 1 to
-50\,s, where the earlier configuration was $13$ times too low at 50\,s.
-Three limits qualify these results. An arm without the channel predicts
-slightly better and also closes the dispersion gap, the channel is large on
-real histories and nearly inert in the model's own samples, and at the
-looser cap only one of three training seeds passes verified rate
-calibration. We report the diagnostics that expose each of them.
+compounds, and their likelihood and sampler rest on numerical integrals
+and estimated bounds. The Stable State-Space Point Process (\ssppp{}) is a
+decoder on the \sppp{} state-space backbone whose rate law has the form of
+photon counting. A small field of exponentially decaying modes carries
+the excitation, and the rate of each event type is the squared projection
+of the field on that type's analyser, normalized by the energy of the
+field. The modes lose energy only by producing arrivals, so the
+compensator of every gap has a closed form, the rate never rises between
+arrivals, thinning under a local bound is exact, and the mean rate obeys
+a Hawkes law with a branching ratio that can be read off any stream. Each
+arrival moves the field by a centered jump, the difference between the
+type that occurred and the type that the model expected, and we prove
+that such jumps add in energy and not in amplitude under the model's own
+marks. We document the event construction, the model, its training, its
+sampler, and its calibration in full, and evaluate nine checkpoints on
+Coinbase BTC, ETH, and SOL order flow, built so that the events reproduce
+the book. All nine pass verified rate calibration with a monotone
+response, their simulated mean rates follow the branching law to within
+$1\%$, exact thinning costs fewer than three proposals per arrival, and
+the centering holds on the model's own samples. The evaluation has no
+baseline and exposes four limits. The timing is not calibrated one step
+ahead, with rescaled gaps of mean $0.88$ to $0.99$ and variance $1.5$ to
+$2.5$. The type distribution has a perplexity of $27$ to $38$ over 68
+types. Without rescaling, the model runs at $28$ to $52\%$ of the data
+rate on its own samples. And its roll-outs reach $0.5$ to $1.2$ of the
+real count dispersion inside a 600\,s stretch at 1\,s but $0.1$ to $0.6$
+at 50\,s, with almost none of the persistence of the signed flow. Field
+diagnostics trace the last two to one cause. The slow modes fill on real
+histories through jumps that are not centered there, and they stay nearly
+empty on the model's own samples.
 \end{abstract}

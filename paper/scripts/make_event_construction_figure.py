@@ -313,7 +313,7 @@ def build():
     y -= GAP + bar4
     # Wording as the author asked for it (2026-11-23).  It is a fixed string: the
     # panels and the legend below are still drawn with the K set at the top.
-    label_box(ax, 0, y, W, bar4, r"Yes: type $(c,\,s,\,\delta)$ with $\delta\leq K$.  62 types, $K=3$", 6.6)
+    label_box(ax, 0, y, W, bar4, r"Yes: type $(c,\,s,\,\delta)$ with $\delta\leq K$.  62 types for $K=10$", 6.6)
     y -= GAP + row
     for x, name in zip(XC, ("MO", "CO_in", "IS_in", "LO_in")):
         box(ax, x, y, COL, row, CELL)

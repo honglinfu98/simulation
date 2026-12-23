@@ -1,411 +1,779 @@
+% Methods (Section 4 since the Notation section was added on 2026-12-02,
+% Section 3 before), rewritten 2026-12-02 at the author's request ("drop the
+% results and evaluations from all previous experiments and rewrite the
+% main; make sure that the methodology and evaluation sections are detailed
+% documented"). The paper's model is the centred photon-counting model, the
+% code's "mimic2" with --mimic2-bg-centre
+% (volume_set_mtpp/models/mimic2_decoder.py, rules M1-M10 with M6c; backbone
+% volume_set_mtpp/models/s2p2_decoder.py; spec
+% physics_spec/mimic2_centred_model.md). The softmin model that this section
+% described before is no longer in the paper.
+%
+% Notation, mapped from the code and the spec so that every letter has one
+% meaning inside the paper. Every symbol is listed in section/notation.tex,
+% which must be kept in step with this file. Field psi -> phi; n = R + P
+% modes -> m = R + R_B; gamma_j -> 2 omega_j; analyser l_e -> chi_e (ell is
+% the layer index); frame Q -> U; dark count d_e -> mu_e (delta is the book
+% level); gain s -> varsigma (s is the side); channel table a_e -> xi_e;
+% background table c_e -> zeta_e (c is the event class); kick size beta *
+% (V g + bias) -> vartheta = theta * (V g + b_V); branching ratio n -> nu;
+% backbone output u -> h, layer outputs h^(l); backbone weights: dynamics
+% gate A_g, b_g; drive (input projection) A_in; output projection A_out,
+% b_out; skip projection A_sk; impulse projection A_ev; raw base decay
+% rho-tilde. Elapsed time in a gap is tau (u is the rescaled time), mean
+% arrival rates are lambda-bar, the thinning bound is lambda^*.
+%
+% Sources of the numbers in this section: event build report of the cluster
+% (iclr_review/mimic2_centred_results/event_build_days.tsv, the rows of
+% 8-14 October 2026 of experiments/build_cbse_45d_book/REPORT_days.tsv),
+% train/config.json of the nine tasks (starting values), and
+% tests/test_mimic2.py (sampler checks). scripts/pc_results.py prints them.
+%
+% AUTHOR ACTION REQUIRED (choices that are the implementer's, not yet
+% confirmed by the author): centring over the TYPE of an arrival only (no
+% drift between arrivals); the form (zeta_e - zeta_hat) * kick size read at
+% the left limit; the stopped gradient through p_i; background memories
+% equal to the channel memories; gaps rounded to 1 microsecond; the source
+% of the October files is assumed to be the provider cited below.
+
 \section{Methods}
 \label{sec:method}
 
-\ssppp{} is a likelihood-trained simulator of typed order-book events. A
-state-space backbone summarizes the history. A rate head with a
-closed-form ceiling decides when the next event arrives. An interference
-channel inside that head lets the direction of recent flow, and not only
-its amount, move the rate. A mark head decides which type arrives without
-changing the total rate. The likelihood, its quadrature, and the sampler
-all evaluate one function of the state (\autoref{fig:method}).
+\ssppp{} is a likelihood-trained simulator of typed order-book events
+whose rate law has the form of photon counting. A state-space encoder
+summarizes the history. A small real \emph{field} of exponentially
+decaying modes carries the excitation. The rate of each event type is the
+squared projection of the field on that type's \emph{analyser}, divided by
+one plus the energy of the field, so one object gives the total rate and
+the type distribution. The modes lose energy only at the rate at which
+they produce arrivals, which makes the compensator of a gap a difference
+of two logarithms. Each arrival feeds the field with a \emph{centered}
+jump, the part of the arrival that the model did not expect
+(\autoref{fig:pc-method}). This section documents the data, the event
+construction, the model, its properties, the training, the sampler, and
+the calibration, in the order in which a run uses them.
+Section~\ref{sec:photon} states where each rule of the model is used in
+physics.
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\textwidth]{figs/fig_method}
-\caption{(a)~The rate head: $\lambda/\varsigma$ against the pre-activation
-for two caps. Each curve saturates at its ceiling
-$\mathrm{softplus}(z_{\max})$; the lower dotted line is the neutral rate.
-(b,\,c)~The interference term for one channel with a memory of 2\,s and
-eight arrivals with unit jumps at the same times (arrows). When the jumps
-share a sign they add in $Z_t$ before the square, and $q_t$ rises far
-above the self term $D_t$. When the signs alternate they cancel, and $q_t$
-stays below $D_t$. A sum over single arrivals, such as $D_t$, is the same
-in both panels. Computed from Eq.~\eqref{eq:intf-state}.}
-\label{fig:method}
+\includegraphics[width=\textwidth]{figs/fig_pc_method}
+\caption{Three properties of the model, computed from its definitions
+without data. (a)~The rate that one mode contributes against its energy,
+in units of its ceiling $2\kappa\varsigma\,\omega_j$. It is linear in the
+energy while the energy is small and saturates above one. (b)~The rate
+after an arrival for a field of three modes. It can only fall until the
+next arrival, so its current value is a bound for the rest of the gap.
+Thinning proposes times under that bound, lowers the bound at every
+rejection, and accepts the next arrival (Section~\ref{subsec:pc-sampler}).
+(c)~Mean energy of one mode after $k$ jumps within its memory, in units of
+the mean squared jump. Centered jumps of random sign build energy in
+proportion to $k$. Jumps that share a common part, here $0.73$ of their
+root-mean-square size, build it in proportion to $k^2$
+(Proposition~3).}
+\label{fig:pc-method}
 \end{figure}
-% figs/fig_method.pdf is drawn by scripts/make_full_model_figures.py from the
-% definitions below; it uses no data. The event-construction figure moved
-% to Appendix A (section/appx_data.tex) with the text it illustrates; the
-% old pipeline figure (figs/pipeline.png) is no longer used.
+% figs/fig_pc_method.pdf is drawn by scripts/pc_results.py (fig_method).
 
-\subsection{Data and events}
-\label{subsec:data}
-We use full-depth Level-2 book records and trades for the Coinbase
-BTC-USDT, ETH-USDT, and SOL-USDT spot markets for 1--7 January 2026
-\citep{cd,Kaiko2025TheKaiko}. Replaying the book, we turn each record into
-typed events. A type $e=(c,s,\delta)\in\mathcal{E}$ has a class
+\subsection{Data}
+\label{subsec:pc-data}
+We use full-depth Level-2 order-book records and trades for the Coinbase
+BTC-USDT, ETH-USDT, and SOL-USDT spot markets for the seven UTC days from
+8 to 14 October 2026 \citep{cd,Kaiko2025TheKaiko}, one file per asset and
+day. A book record is stamped to the microsecond. It is either a snapshot
+of the whole book or an update that sets the aggregate resting size at the
+listed prices, where a size of zero removes the level. A trade carries a
+price, a size, an aggressor side, and a millisecond timestamp. A day file
+holds between 1 and 28 snapshots, the first of them $3.4$ to $8.3$\,s
+after midnight. The days of 8 to 12 October are the training split, 13
+October is the validation split, and 14 October is the test split. Order
+sizes and the book state are not model inputs.
+
+\subsection{Event construction: the book rules}
+\label{subsec:event-construction}
+We turn the records into typed events by a construction that we call the
+\emph{book rules}, after the property that defines it: every change of the
+book between two snapshots is exactly one event. Applied to the book in
+the way an exchange applies orders, the events therefore reproduce it. A
+limit order or an inside-spread order adds its size at its price, and a
+cancel order or a market order removes its size. A type
+$e=(c,s,\delta)\in\mathcal{E}$ has a class
 $c\in\{\text{LO},\text{CO},\text{MO},\text{IS}\}$ (limit, cancel, market,
-and inside-spread order), a side $s\in\{b,a\}$, and a level $\delta$
-within the top $K=10$ levels, which gives $|\mathcal{E}|=6K+2=62$ types.
-Each book record that carries events is one \emph{arrival} at its
-timestamp $t_i$. Its scored type $e_i$ is its first type in vocabulary
-order. A record whose only events fall outside the vocabulary is an
-\emph{untyped} arrival, which advances the state and has no mark. Order
-sizes and the book state are not model inputs. We split each day
-chronologically 70/15/15\% into training, validation, and test.
-Appendix~\ref{app:data} gives the construction rules.
+and inside-spread order), a side $s\in\{b,a\}$, and a level $\delta$.
+\autoref{fig:graph_infer} shows the questions that assign the class and
+the level, and the paragraphs below give each rule.
 
-% AUTHOR ACTION REQUIRED (model, 2026-11-19): Sections 3.2-3.4 describe the
-% "new full" model: ss2p2i decoder with --intf-mode full, z_max = 14,
-% per-gap quadrature, log lambda at every arrival, carried-state
-% validation, exact thinning with a discarded burn-in (scripts/
-% ss2p2i_cbse.sh, arm intf-full; code volume_set_mtpp/models/
-% ss2p2i_decoder.py). Results for this model exist for ETH only (3 seeds;
-% seed 1 passed calibration at kappa = 1, seeds 2 and 3 failed) and are
-% reported in Section 4 (section/experiments_full.tex). The z_max = 6
-% results on three assets are in Appendix B (section/experiments.tex),
-% where the model is written \sspppsix. The paper as it stood before the
-% change (commit 5cd534e, z_max = 6, no channel) is archived with its
-% results data in paper_archive/2026-11-19_ss2p2_zmax6_pre_interference/.
-%
-% Notation, mapped from the draft iclr_review/SS2P2_interference_method.pdf
-% to avoid symbols this paper already uses: amplitude a_e, table A ->
-% xi_e, Xi (a_e is the published decoder's pre-activation in Section 2);
-% interference matrix K -> Gamma (K = 10 is the book depth); price sign
-% s_e -> epsilon_e (s is the side); init scale alpha_r -> eta_r (alpha is
-% the event embedding in Section 2); signed fraction rho -> pi_pm;
-% starting size q_0 -> q_init; arrival rate m -> varsigma_0 ln 2.
-\subsection{Model: a bounded rate, an interference channel, and rate-neutral marks}
-\label{subsec:model}
-The decoder factorizes the per-type intensity as
-$\lambda_e(t)=\lambda(t)\,p(e\mid t)$, the ground-intensity form of
-set-valued MTPPs \citep{chang2024probabilistic} with a categorical mark.
-The backbone of Section~\ref{sec:background}, with $H=64$ and two layers,
-gives the layer-normalized state $h_t\in\mathbb{R}^H$. The rate head maps
-$h_t$ and a small signed state $Z_t$, the \emph{interference channel}, to
-$\lambda(t)$. The mark head maps $h_t$ to $p(\cdot\mid t)$.
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{figs/fig_event_construction}
+\caption{Event construction. Each price-level change between two
+consecutive book records is sorted into a class by three questions and
+receives a level $\delta$; a level beyond $K$ selects the out-of-$K$ type
+of its class and side. One example per leaf, all from the same book at
+$t_0$, drawn with $K=2$ so that a level beyond $K$ fits in a panel; the
+experiments use $K=10$. The examples are run through the constructor when
+the figure is drawn. The text gives the exact rule that attaches a trade
+to a record.}
+\label{fig:graph_infer}
+\end{figure}
+% figs/fig_event_construction.pdf is drawn by
+% scripts/make_event_construction_figure.py; its label "62 types, K = 3"
+% was corrected to "62 types for K = 10" on 2026-12-02.
 
-\paragraph{One query path.}
-In the benchmark variant of Section~\ref{sec:background}, a query between
-events holds each upper layer's input at its value just before the last
-event, whereas scoring at an arrival uses the lower layer's output at the
-arrival time. The intensity that scores an arrival then differs from the
-one that a sampler or a quadrature reads just before it. \ssppp{} uses the
-second rule at all times: the recursion of Section~\ref{sec:background}
-takes $h^{(\ell-1)}$ at $t'$ for every $t'$, whether or not an arrival
-occurs there. Between arrivals, $h_t$ is then a closed-form function of
-the state just after the last arrival and of the elapsed time, and the
-likelihood, its quadrature, and the sampler evaluate this one function.
+\paragraph{Records.}
+For each asset and day we replay the book records on a full-depth book. A
+snapshot replaces the book. A day file opens with update rows, and until
+its first snapshot the book holds only the prices touched so far, so we
+write no events for these rows. All update rows that share a timestamp
+form one \emph{record}. For a price $P$ on side $s$, let $v^-$ and $v^+$
+be the resting size before and after the record, and let
+$v^{\downarrow}\ge0$ be the sum of the decreases that the rows of the
+record show at $P$. When the size falls in one row and rises in another,
+$v^{\downarrow}$ exceeds $v^--v^+$.
 
-\paragraph{Softmin-bounded rate head.}
-A gate maps $h_t$ to a bounded vector $g$. A linear readout of $g$ plus
-the interference term $q_t\ge0$ defined below gives a pre-activation, and
-a smooth minimum (softmin) caps it at a fixed $z_{\max}$:
+\paragraph{Trades.}
+Every trade is one \emph{market order} (MO) with $\delta=1$ on the side
+whose resting volume it consumed. A sell consumes the bid and a buy
+consumes the ask. A trade is stamped to the millisecond and a book row to
+the microsecond, so the row that shows a fill usually follows the stamp of
+its trade. We therefore write a trade in the first record at or after its
+stamp whose rows show a decrease at its price on its side, and we net it
+against that decrease. The trades of a record are netted in stamp order,
+each for at most the part of $v^{\downarrow}$ that the earlier ones leave.
+If a trade
+is larger than that part, the rest of its size is netted against the
+decreases at its price in later records, for up to 10\,ms after its stamp.
+A trade that meets no decrease within 10\,ms is written, without netting,
+in the first record after the wait. A record that holds a snapshot and the
+last record of the day write the trades that are still waiting, also
+without netting. We write $v^{\mathrm{tr}}\ge0$ for the trade volume
+netted at $P$ in the record, so that $v^{\mathrm{tr}}\le v^{\downarrow}$.
+
+\paragraph{Book changes.}
+The change at $P$ that trades do not explain is
+$y=v^+-v^-+v^{\mathrm{tr}}$, and each price with $y\ne0$ gives one event of
+size $|y|$. If $y<0$, the event is a \emph{cancel order} (CO). If $y>0$,
+it is an \emph{inside-spread order} (IS) when $P$ lies strictly between
+the best bid and the best ask of the book after the previous record, and a
+\emph{limit order} (LO) otherwise. A level that the record empties is
+treated like any other decrease, so a full cancellation is a CO. A price
+that is empty before and after the record but traded within it has
+$y=v^{\mathrm{tr}}>0$ and gives the addition that the trade consumed.
+
+\paragraph{Levels and vocabulary.}
+For an LO or a CO, $\delta$ is the rank of $P$ on its side after the
+record, with $\delta=1$ the best quote. A CO that empties its level has no
+rank after the record and takes the rank that the price held before it.
+For an IS, $\delta$ is the improvement of $P$ over the previous best quote
+on its side in ticks of $0.01$, rounded to the nearest tick. An event with
+$\delta\le K=10$ has the type $(c,s,\delta)$. An LO or a CO at a price
+ranked beyond the $K$-th level, and an IS that improves the quote by more
+than $K$ ticks, has the \emph{out-of-$K$} type of its class and side. In
+the rare record that inserts more than $K$ prices inside the spread, those
+ranked beyond the $K$-th level are out-of-$K$ limit orders. The vocabulary
+has $6K$ types of LO, CO, and IS with $\delta\le K$, two types of MO, and
+six out-of-$K$ types, so $|\mathcal{E}|=6K+8=68$.
+
+\paragraph{Arrivals.}
+Each record that carries events is one \emph{arrival} at its timestamp
+$t_i$, with the set $X_i\subseteq\mathcal{E}$ of the types of its events.
+The encoder reads the whole set. The likelihood scores one type per
+arrival, the \emph{scored type} $e_i$, which is the first type of $X_i$ in
+vocabulary order (LO, CO, MO, IS; bid before ask; then level; the
+out-of-$K$ types last), and a simulated arrival carries one type. Every
+arrival has a scored type. Rates, windows, and counts in this paper are
+counts of arrivals unless we say events.
+
+\paragraph{Check by replay.}
+We verify the defining property on every day that we use. A second book
+starts from each snapshot and changes only through the events. An LO or an
+IS adds its size at its price, and a CO or an MO removes its size. At the
+end of every timestamp we compare it with the book that the raw records
+give. The comparison is cumulative, because a change that the events miss
+keeps the two books apart until the next snapshot. Over the 21 asset-days,
+the ten best prices per side agree at $100.0000\%$ of timestamps on 18
+days and at $99.9990\%$ or more on the other three. The sizes at those
+prices agree as well at $99.997\%$ of timestamps or more on 20 days and at
+$99.968\%$ on the remaining one (ETH, 11 October). The remaining
+differences arise when a cancellation reaches the book at the price of a
+trade between the trade's stamp and its fill. The cancellation then takes
+the place of the fill in one record and the fill appears as a cancellation
+in a later one, with the sizes preserved. Of the $62{,}801$ trades of the
+week on the three assets, $62{,}753$ were netted against a decrease and
+$31$ met no decrease within 10\,ms.
+
+\subsection{History encoder}
+\label{subsec:pc-backbone}
+The encoder is the state-space backbone of \sppp{}
+(Section~\ref{sec:background}) with real diagonal states, $L=2$ layers,
+and hidden size $H=64$. It maps the history before an arrival to a vector
+$h(t_i^-)\in\mathbb{R}^H$, which the model uses in one place only, to set
+the size of the jump of the background modes
+(Section~\ref{subsec:pc-jumps}). An arrival enters the encoder through
+$\alpha_i\in\mathbb{R}^{64}$, the mean of the learned embeddings of the
+types in $X_i$. With the gap $\Delta t_i=t_i-t_{i-1}$, layer
+$\ell=1,\dots,L$ keeps a state $x^{(\ell)}\in\mathbb{R}^H$ and passes an
+output $h^{(\ell)}_i$ to the layer above, with $h^{(0)}_i\equiv0$:
 \begin{align}
-o&=\sigma(W_o h_t+b_o)\in(0,1)^H, \qquad
-g=o\odot\tanh(h_t)\in(-1,1)^H, \qquad
-z_{\mathrm{raw}}=w^{\!\top}g+b+q_t, \notag\\
-z&=z_{\max}-\mathrm{softplus}\bigl(z_{\max}-z_{\mathrm{raw}}\bigr),
-\qquad \lambda(t)=\varsigma\,\mathrm{softplus}(z).
-\label{eq:rate-head}
+\varrho^{(\ell)}_i&=\bigl(\mathrm{softplus}(\tilde\varrho^{(\ell)})+10^{-4}\bigr)\odot
+\mathrm{clip}\bigl(\mathrm{softplus}(A^{(\ell)}_{\mathrm{g}}h^{(\ell-1)}_i+b^{(\ell)}_{\mathrm{g}}),
+\,0.05,\,20\bigr), \notag\\
+x^{(\ell)}(t_i^-)&=e^{-\varrho^{(\ell)}_i\Delta t_i}\odot x^{(\ell)}(t_{i-1}^+)
++\bigl(1-e^{-\varrho^{(\ell)}_i\Delta t_i}\bigr)\odot A^{(\ell)}_{\mathrm{in}}h^{(\ell-1)}_i,
+\notag\\
+h^{(\ell)}_i&=\mathrm{LayerNorm}\Bigl(A^{(\ell)}_{\mathrm{sk}}h^{(\ell-1)}_i
++\mathrm{GELU}\bigl(A^{(\ell)}_{\mathrm{out}}x^{(\ell)}(t_i^-)+b^{(\ell)}_{\mathrm{out}}\bigr)\Bigr),
+\notag\\
+x^{(\ell)}(t_i^+)&=x^{(\ell)}(t_i^-)+A^{(\ell)}_{\mathrm{ev}}\alpha_i .
+\label{eq:pc-backbone}
 \end{align}
-Setting $q_t\equiv0$ recovers the head without the channel. We initialize
-the learned scale $\varsigma>0$ at the training-split rate divided by
-$\ln 2$, with $b=0$ and small initial $w$ and $q_t$, so that
-$z_{\mathrm{raw}}\approx0$ and the rate starts near the training-split
-rate. We call $\varsigma\ln 2$ the \emph{neutral rate}. The head has four
-properties (\autoref{fig:method}a).
+The weight matrices $A^{(\ell)}_{\mathrm{g}}$, $A^{(\ell)}_{\mathrm{in}}$,
+$A^{(\ell)}_{\mathrm{sk}}$, $A^{(\ell)}_{\mathrm{out}}$, and
+$A^{(\ell)}_{\mathrm{ev}}$, the biases $b^{(\ell)}_{\mathrm{g}}$ and
+$b^{(\ell)}_{\mathrm{out}}$, and the raw base rates $\tilde\varrho^{(\ell)}$
+are learned. The first line gives the decay rates $\varrho^{(\ell)}_i$ of
+the layer over the gap, a learned
+base rate per coordinate, started at time scales that are log-spaced from
+$0.02$ to $60$\,s, times a gate that the layer below sets. The second line
+relaxes the state over the gap toward a drive from the layer below. The
+third line is the output at the left limit of the arrival, and the fourth
+adds the impulse of the arrival. The encoder output is
+$h(t_i^-)=h^{(L)}_i$. It is layer-normalized, and it does not depend on
+$X_i$, because every quantity in the first three lines is read before the
+impulse. The initial state of each layer is learned. Given the layer
+below, the recursion of a layer is linear in its state, so a window of
+arrivals is evaluated by a Hillis--Steele parallel prefix scan
+\citep{hillis1986scan}, and a simulated arrival advances the state at a
+cost that does not depend on the length of the history.
+
+\subsection{The field: rates and marks}
+\label{subsec:pc-model}
+\paragraph{Field.}
+The state that the rate reads is a real vector
+$\phi_t=(Z_t,B_t)\in\mathbb{R}^{m}$ with $m=R+R_B$ coordinates, the
+\emph{modes}: $R$ \emph{channel} modes $Z$ and $R_B$ \emph{background}
+modes $B$. The two groups differ only in how arrivals feed them. The index
+$j=1,\dots,m$ runs over the modes, the channel modes first. Mode $j$ has
+an amplitude $\phi_j$ and a fixed decay rate $\omega_j>0$, that is, a
+memory $1/\omega_j$, and between arrivals nothing happens but decay. With
+$\tau$ the time elapsed since the last arrival,
+\begin{equation}
+\phi_j(t_i+\tau)=\phi_j(t_i^+)\,e^{-\omega_j\tau},
+\qquad 0\le\tau<t_{i+1}-t_i .
+\label{eq:pc-decay}
+\end{equation}
+We use $R=R_B=9$ with memories of $10^{-6},10^{-5},\dots,10^{2}$\,s in each
+group, one per decade from the clock tick of the feed to the time scale of
+a roll-out. The memories are settings and are not trained. We call
+$\lVert\phi_t\rVert^2$ the \emph{energy} of the field.
+
+\paragraph{Rates and marks.}
+Let $U\in\mathbb{R}^{|\mathcal{E}|\times m}$ have orthonormal columns, and
+give each type an analyser $\chi_e\in\mathbb{R}^m$ with entries
+$\chi_{e,j}=U_{ej}\sqrt{2\omega_j}$. With a learned gain $\varsigma>0$ and
+learned \emph{dark rates} $\mu_e>0$, $\mu=\sum_e\mu_e$,
+\begin{equation}
+\lambda_e(t)=\kappa\varsigma\biggl[
+\frac{(\chi_e^{\top}\phi_t)^2}{1+\lVert\phi_t\rVert^2}+\mu_e\biggr],
+\quad
+\lambda(t)=\sum_{e\in\mathcal{E}}\lambda_e(t)=\kappa\varsigma\biggl[
+\frac{\sum_{j}2\omega_j\,\phi_j(t)^2}{1+\lVert\phi_t\rVert^2}
++\mu\biggr],
+\quad
+p(e\mid t)=\frac{\lambda_e(t)}{\lambda(t)} .
+\label{eq:pc-rate}
+\end{equation}
+The constant $\kappa$ is $1$ in training and is set by calibration for
+simulation (Section~\ref{subsec:pc-sim}). The second equality holds
+because the columns of $U$ are orthonormal, which gives
+$\sum_e\chi_e\chi_e^{\top}=\mathrm{diag}(2\omega_1,\dots,2\omega_m)$. $U$
+is the orthonormal factor of the QR decomposition of a free
+$68\times18$ matrix, so the constraint holds throughout training, and it
+requires $m\le|\mathcal{E}|$. The gain and the dark rates are parameterized
+by their logarithms.
+
+Four remarks explain the form. First, the model has no rate head and no
+mark head, because the type distribution is read from the field that
+gives the total rate. Second, the dark rates produce the arrivals that no
+earlier arrival triggered, and they are the only source of arrivals when
+the field is empty. Third, the one in the denominator stands for a
+coordinate of unit amplitude that neither decays nor emits. It normalizes
+the rate without rescaling the field. The field term of a mode is linear
+in its energy while the energy is small and saturates at
+$2\kappa\varsigma\,\omega_j$ (\autoref{fig:pc-method}a). Fourth,
+interference acts in two places. Within a mode, the jumps of past arrivals
+add before the square, so jumps that agree in sign raise the total rate
+and jumps that oppose lower it. Between modes, the products
+$\phi_j\phi_{j'}$ of two different modes appear in every $\lambda_e$ and
+cancel in the sum, so they
+move arrivals from some types to others at a fixed total. The field term
+is a normalized sum of rank-one quadratic forms with exponential kernels,
+the structure that fits of quadratic Hawkes processes to order-book events
+find \citep{blanc2017quadratic,fosset2022nonparametric}, with amplitudes
+learned per event type.
+
+\subsection{Centered jumps}
+\label{subsec:pc-jumps}
+An arrival moves both groups of modes by the difference between what
+occurred and what the model expected. Let $p_i=p(\cdot\mid t_i^-)$ be the
+type distribution just before arrival $i$, computed from $\phi(t_i^-)$ by
+\eqref{eq:pc-rate}. With learned tables $\xi_e\in\mathbb{R}^{R}$ and
+$\zeta_e\in\mathbb{R}^{R_B}$, one entry per type $e$,
+\begin{align}
+Z(t_i^+)&=Z(t_i^-)+\xi_{e_i}-\hat\xi(t_i),
+&\hat\xi(t_i)&=\textstyle\sum_{e}p_i(e)\,\xi_e, \notag\\
+B(t_i^+)&=B(t_i^-)+\bigl(\zeta_{e_i}-\hat\zeta(t_i)\bigr)\odot\vartheta(t_i),
+&\hat\zeta(t_i)&=\textstyle\sum_{e}p_i(e)\,\zeta_e .
+\label{eq:pc-jump}
+\end{align}
+Here $\hat\xi(t_i)$ and $\hat\zeta(t_i)$ are the means of the two tables
+under $p_i$, the jump that the model expects before it sees the type. The
+\emph{kick size} $\vartheta(t_i)\in\mathbb{R}^{R_B}$ is set by the
+encoder,
+\begin{equation}
+\vartheta(t_i)=\theta\odot\bigl(V\,g(t_i^-)+b_V\bigr),
+\qquad
+g=\sigma(A_oh+b_o)\odot\tanh(h)\in(-1,1)^H ,
+\label{eq:pc-kick}
+\end{equation}
+where $g$ is a gated copy of the encoder output $h(t_i^-)$, $\sigma$ is
+the logistic sigmoid, the weights $V\in\mathbb{R}^{R_B\times H}$ and
+$A_o\in\mathbb{R}^{H\times H}$ and the biases $b_V$ and $b_o$ are learned,
+and $\theta\in\mathbb{R}^{R_B}$ is a fixed scale set at initialization
+(Section~\ref{subsec:pc-training}). The encoder is evaluated only at
+arrivals, and it is read at the left limit, so the kick size does not know
+the type of the arrival that it scales.
+
+Both lines of \eqref{eq:pc-jump} are a gain times the surprise in the
+type. With $\mathbf{1}_{e}\in\mathbb{R}^{|\mathcal{E}|}$ the one-hot
+vector of type $e$, the jump $J_i$ of the field at arrival $i$ is
+\begin{equation}
+J_i:=\phi(t_i^+)-\phi(t_i^-)=G(t_i)\,(\mathbf{1}_{e_i}-p_i),
+\qquad
+G(t_i)\,\mathbf{1}_{e}=\begin{pmatrix}\xi_e\\[2pt]
+\zeta_e\odot\vartheta(t_i)\end{pmatrix},
+\label{eq:pc-gain}
+\end{equation}
+where the \emph{gain matrix}
+$G(t_i)\in\mathbb{R}^{m\times|\mathcal{E}|}$ is given by its columns, one
+per type. We write $J_{i,j}$ for the entry of $J_i$ in mode $j$. The
+channel has a constant gain. Each of its modes is therefore an
+exponentially weighted sum of the surprises in the flow,
+$Z_j(t)=\sum_{t_i<t}(\xi_{e_i,j}-\hat\xi_j(t_i))\,e^{-\omega_j(t-t_i)}$
+for $j\le R$,
+which can be read directly; at its starting value it is the surprise in
+the signed order flow at memory $1/\omega_j$
+(Section~\ref{subsec:pc-training}). The background has a gain that the
+encoder rescales at each arrival, so the history sets how strongly an
+arrival excites. Keeping one group of each kind shows in the fit how much
+the encoder adds. Two conventions complete the rule. No gradient passes
+through $p_i$ inside $\hat\xi$ and $\hat\zeta$, so the timing terms of the
+likelihood do not train the type distribution through the centering. And
+the jump of an arrival with several events uses its scored type only.
+
+\subsection{Properties}
+\label{subsec:pc-props}
+Three propositions carry the rest of the paper. We state each with its
+proof.
+
+\paragraph{Proposition 1 (compensator, bounds, monotone rate).}
+For the model \eqref{eq:pc-decay}--\eqref{eq:pc-rate} and every gap
+$(t_i,t_{i+1})$:
 \begin{itemize}\setlength\itemsep{1pt}
-\item \textbf{Hard ceiling.} Since $\mathrm{softplus}>0$, $z<z_{\max}$, so
-  $\lambda(t)\le\bar\lambda:=\varsigma\,\mathrm{softplus}(z_{\max})$ for
-  every state, every value of $q_t$, and every setting of the parameters
-  other than $\varsigma$. The bound holds by construction, unlike the soft
-  no-arbitrage penalties of volatility smoothing
-  \citep{wiedemann2025opds}. It gives Poisson domination and exact
-  thinning (Proposition~1, Appendix~\ref{sec:appendix}); it does not give
-  stationarity, ergodicity, or realism.
-\item \textbf{Positive floor, and no ceiling but the cap.} Since
-  $g\in(-1,1)^H$ and $q_t\ge0$, $z_{\mathrm{raw}}>b-\lVert w\rVert_1$,
-  which gives the rate a strictly positive floor $\underline\lambda$ for
-  fixed parameters (Proposition~2). Without the channel the same argument
-  bounds $z_{\mathrm{raw}}$ above by $b+\lVert w\rVert_1$. With it no such
-  bound exists, because $q_t$ is unbounded over histories, so the cap is
-  the only ceiling.
-\item \textbf{Vanishing gain.} The gain
-  $\partial z/\partial z_{\mathrm{raw}}=\sigma(z_{\max}-z_{\mathrm{raw}})$
-  is below one, equals $1/2$ at the cap, and decays exponentially beyond
-  it. Well below the cap the head reduces to
-  $\varsigma\,\mathrm{softplus}(z_{\mathrm{raw}})$ and passes quiet-period
-  gradients nearly unattenuated.
-\item \textbf{The cap sets the headroom.} The ceiling is
-  $\mathrm{softplus}(z_{\max})/\ln 2$ times the neutral rate: $8.7$ times
-  for $z_{\max}=6$ and $20.2$ times for the $z_{\max}=14$ that we use. A
-  larger cap leaves more room for bursts. It also lowers the acceptance
-  rate of thinning in proportion and moves the damping of the vanishing
-  gain away from typical rates (Section~\ref{subsec:simcal}).
+\item[(i)] $\displaystyle\int_{t_i}^{t_{i+1}}\lambda(t)\,dt
+  =\kappa\varsigma\biggl[\log\frac{1+\lVert\phi(t_i^+)\rVert^2}
+  {1+\lVert\phi(t_{i+1}^-)\rVert^2}+\mu\,(t_{i+1}-t_i)\biggr]$;
+\item[(ii)] $\kappa\varsigma\,\mu\le\lambda(t)
+  <\kappa\varsigma\,(2\omega_{\max}+\mu)$ for every state, and mode $j$
+  alone contributes less than $2\kappa\varsigma\,\omega_j$;
+\item[(iii)] $\lambda$ is non-increasing on the gap.
 \end{itemize}
+Here $\omega_{\max}=\max_j\omega_j$ is the largest decay rate.
 
-\paragraph{Interference channel.}
-The readout $w^{\!\top}g+b$ is a weighted sum of bounded features passed
-through monotone maps. It can say that more recent activity means a higher
-rate, as a Hawkes process does. It has no direct way to say that one-sided
-flow is exciting and balanced flow is not, a statement about whether
-recent arrivals agree in direction rather than about how many there were.
-The backbone could learn such a feature, but nothing in the architecture
-favors it, and layer normalization removes the scale of $h_t$. The
-channel states it directly. Arrivals deposit signed amplitudes into a
-linear state and the rate reads the square of that state, so amplitudes of
-the same sign add before squaring and amplitudes of opposite sign cancel
-(\autoref{fig:method}b,\,c).
+\emph{Proof.} By \eqref{eq:pc-decay},
+$\frac{d}{d\tau}\lVert\phi\rVert^2=-\sum_j2\omega_j\phi_j^2$, so the field
+term of the total rate in \eqref{eq:pc-rate} equals
+$-\kappa\varsigma\,\frac{d}{d\tau}\log(1+\lVert\phi\rVert^2)$, which
+integrates to (i). For (ii), the field term is non-negative and
+$\sum_j2\omega_j\phi_j^2\le2\omega_{\max}\lVert\phi\rVert^2
+<2\omega_{\max}(1+\lVert\phi\rVert^2)$. For (iii), write
+$w_j(\tau)=\phi_j(t_i^+)^2e^{-2\omega_j\tau}$ for the energy of mode $j$
+at elapsed time $\tau$ and $\Sigma_n=\sum_j(2\omega_j)^nw_j$ for
+$n=0,1,2$, so that the field term is $\kappa\varsigma\,\Sigma_1/(1+\Sigma_0)$
+and $\frac{d}{d\tau}\Sigma_0=-\Sigma_1$,
+$\frac{d}{d\tau}\Sigma_1=-\Sigma_2$. Then
+\[
+\frac{d}{d\tau}\,\frac{\Sigma_1}{1+\Sigma_0}
+=\frac{\Sigma_1^2-\Sigma_2\,(1+\Sigma_0)}{(1+\Sigma_0)^2}\;\le\;0,
+\]
+because $\Sigma_1^2\le\Sigma_2\Sigma_0$ by the Cauchy--Schwarz inequality.
+\hfill$\square$
 
-Each type $e$ has a learned \emph{amplitude vector}
-$\xi_e\in\mathbb{R}^R$ whose entries can take either sign, and
-$\Xi=[\xi_e]_{e\in\mathcal{E}}\in\mathbb{R}^{R\times|\mathcal{E}|}$
-collects them. Coordinate $r$ is a \emph{channel} with a fixed decay rate
-$\omega_r>0$, that is, a memory of $1/\omega_r$; we use $R=3$ channels
-with memories of $2$, $20$, and $200$\,s. An arrival of type $e_i$ at
-$t_i$ moves the state by the difference between the amplitude that
-occurred and the amplitude that the mark head expected at the left limit,
+\paragraph{Proposition 2 (mean rate).}
+Let $S_t=\kappa\varsigma\log(1+\lVert\phi_t\rVert^2)$, let $\Delta S_i$ be
+its jump at arrival $i$, and let $N(T)$ count the arrivals in $[0,T]$.
+Suppose the process is stationary with $\mathbb{E}[S_t]<\infty$, and let
+$\nu=\mathbb{E}\bigl[\sum_{t_i\le T}\Delta S_i\bigr]/\mathbb{E}[N(T)]$ be
+the mean jump per arrival. Then $\nu<1$ and
 \begin{equation}
-J_i=\xi_{e_i}-\hat\xi(t_i), \qquad
-\hat\xi(t)=\sum_{e\in\mathcal{E}}p(e\mid t)\,\xi_e ,
-\label{eq:intf-jump}
+\mathbb{E}[\lambda]=\frac{\kappa\varsigma\,\mu}{1-\nu}.
+\label{eq:pc-meanrate}
 \end{equation}
-and an untyped arrival has $J_i=0$. The state is the decayed sum of the
-jumps since the last cold start, and the rate head reads its squared
-length:
+\emph{Proof.} By the proof of Proposition~1, $S_t$ falls at rate
+$\lambda(t)-\kappa\varsigma\mu$ between arrivals, so
 \begin{equation}
-Z_r(t)=\sum_{t_i<t}J_{i,r}\,e^{-\omega_r(t-t_i)}\quad(r=1,\dots,R),
+S_T-S_0=-\int_0^T(\lambda-\kappa\varsigma\mu)\,dt
++\sum_{t_i\le T}\Delta S_i
+\label{eq:pc-balance}
+\end{equation}
+on every path. Under stationarity the left side has mean zero and
+$\mathbb{E}[N(T)]=T\,\mathbb{E}[\lambda]$, so
+$\mathbb{E}[\lambda]-\kappa\varsigma\mu=\nu\,\mathbb{E}[\lambda]$. Since
+$\kappa\varsigma\mu>0$, $\nu<1$. \hfill$\square$
+
+\paragraph{Proposition 3 (centered jumps add energy, not amplitude).}
+Let arrivals have the intensity \eqref{eq:pc-rate} and let the type of
+each arrival be drawn from $p_i$, as in simulation. Then, with
+$\mathcal{H}_{t^-}$ the history strictly before $t$,
+\begin{equation}
+\mathbb{E}[J_i\mid\mathcal{H}_{t_i^-},t_i]=0,
 \qquad
-q_t=\lVert Z_t\rVert^2=\sum_{r=1}^{R}Z_r(t)^2 .
-\label{eq:intf-state}
+\mathbb{E}\bigl[\lVert\phi(t_i^+)\rVert^2\mid\mathcal{H}_{t_i^-},t_i\bigr]
+=\lVert\phi(t_i^-)\rVert^2
++\mathbb{E}\bigl[\lVert J_i\rVert^2\mid\mathcal{H}_{t_i^-},t_i\bigr],
+\label{eq:pc-energy}
 \end{equation}
-Equivalently, $Z_r$ decays by $e^{-\omega_r u}$ over a gap of length $u$
-and jumps by $J_{i,r}$ at $t_i$, so the channel is carried as $R$ numbers
-and updated in $O(R)$ per arrival. The rate and the marks at $t_i$ are
-read at the left limit, before the jump.
-$Z$ is neither normalized nor squashed, because linearity in the jumps is
-what lets amplitudes add and cancel. Expanding the square separates each
-arrival's product with itself from its products with the other arrivals,
-$q_t=D_t+I_t$ with
-\begin{equation}
-D_t=\sum_{r}\sum_{t_i<t}J_{i,r}^2\,e^{-2\omega_r(t-t_i)},
-\qquad
-I_t=2\sum_{r}\sum_{t_i<t_j<t}J_{i,r}J_{j,r}\,e^{-\omega_r(2t-t_i-t_j)} .
-\label{eq:intf-split}
-\end{equation}
-The \emph{self term} $D_t$ has one non-negative contribution per past
-arrival and has the form of Hawkes excitation. The \emph{cross term} $I_t$
-has one contribution per pair of past arrivals, positive when their jumps
-point the same way and negative when they oppose; no sum over single
-arrivals can produce it. Before centering and decay, the cross term of two
-arrivals of types $e$ and $e'$ has weight
-$\Gamma_{ee'}=\xi_e^{\top}\xi_{e'}$. The matrix $\Gamma=\Xi^{\top}\Xi$ is
-positive semi-definite with rank at most $R$, so the
-$R\,|\mathcal{E}|=186$ amplitudes describe all $62\times62$ pairs. Types
-reinforce one another where $\Gamma_{ee'}>0$ and cancel where
-$\Gamma_{ee'}<0$. The channel costs $O(R)$ per evaluation of the rate and
-one product of $\Xi$ with $p(\cdot\mid t_i)$ per arrival, and its
-amplitudes are $186$ of the model's $61{,}433$ parameters.
+and, for every mode $j$ and every $t$ after a cold start at time $0$,
+$\mathbb{E}[\phi_j(t)^2]=\mathbb{E}[D_{j,t}]$ with
+$D_{j,t}=\sum_{t_i<t}J_{i,j}^2\,e^{-2\omega_j(t-t_i)}$.
 
-\paragraph{Mean-neutral interference.}
-Centering by $\hat\xi$ fixes what the cross terms can do on average. When
-types are drawn from the model's own $p(\cdot\mid t)$, as in simulation,
-each jump has zero mean given the past, so $\mathbb{E}[I_t]=0$ and
-\begin{equation}
-\mathbb{E}[q_t]=\mathbb{E}[D_t]\;\le\;
-\bar\lambda\sum_{r=1}^{R}
-\frac{\bigl(\max_e\xi_{e,r}-\min_e\xi_{e,r}\bigr)^2}{8\,\omega_r}
-\label{eq:intf-mean}
-\end{equation}
-(Proposition~3, Appendix~\ref{sec:appendix}). The cross terms then leave
-the mean size of the channel unchanged and move it toward one-sided
-episodes and away from balanced ones, as the mark head leaves the total
-rate unchanged and moves it among types. On real data the types are the
-recorded ones, and $I_t$ has zero mean only to the extent that the mark
-head predicts the direction of the next arrival. Persistence in direction
-that it misses accumulates in $Z$, and Section~\ref{sec:res-channel}
-measures how much.
+\emph{Proof.} In \eqref{eq:pc-gain}, the tables are constants, and the
+kick size $\vartheta(t_i)$ and the distribution $p_i$ are functions of the
+history before $t_i$. Given $\mathcal{H}_{t_i^-}$ and the arrival time,
+$e_i$ has law $p_i$, so $\mathbb{E}[\mathbf{1}_{e_i}]=p_i$ and the first
+identity follows. The second follows from
+$\lVert\phi(t_i^-)+J_i\rVert^2=\lVert\phi(t_i^-)\rVert^2
++2\,\phi(t_i^-)^{\top}J_i+\lVert J_i\rVert^2$, whose middle term has
+conditional mean zero because $\phi(t_i^-)$ is known before the type is
+drawn. For the third, a cold start gives
+$\phi_j(t)=\sum_{t_i<t}J_{i,j}\,e^{-\omega_j(t-t_i)}$, so
+$\phi_j(t)^2=D_{j,t}+I_{j,t}$ with the \emph{self term} $D_{j,t}$ and the
+\emph{cross term}
+$I_{j,t}=2\sum_{t_i<t_{i'}<t}J_{i,j}J_{i',j}\,e^{-\omega_j(2t-t_i-t_{i'})}$,
+a sum over the pairs of an earlier arrival $i$ and a later arrival $i'$.
+Each product in $I_{j,t}$ multiplies the later jump by quantities that are
+known before its type is drawn, so its conditional mean is zero. The
+jumps are bounded, a channel jump by the spread
+$\max_e\xi_{e,j}-\min_e\xi_{e,j}$ of its table column and a background
+jump by the spread of its column of the $\zeta_e$ times a bound on
+$\lvert\vartheta\rvert$, which exists because $g\in(-1,1)^H$. By
+Proposition~1(ii) the number of arrivals in $[0,t]$ is dominated by a
+Poisson count, which has a finite second moment. The double sum is
+therefore integrable and $\mathbb{E}[I_{j,t}]=0$. \hfill$\square$
 
-Reading $D_t$ in place of $q_t$ in the pre-activation gives a
-\emph{self-term twin} with the same parameters, ceiling, and cost. By
-Proposition~3 what the twin removes, $I_t$, has zero mean under the
-model's own marks, so the comparison changes how the channel fluctuates
-and not its mean size, and a difference between the two in simulated
-statistics can be attributed to the cross terms. The match is exact for
-the pre-activation and approximate for the rate, because the head is
-nonlinear. The model tracks both states, so a twin can be trained
-separately or read off a trained checkpoint.
+\subsection{What the form implies and what it costs}
+\label{subsec:pc-cost}
+\paragraph{Likelihood, stability, sampling.}
+By Proposition~1(i) the log-likelihood needs no numerical integration. By
+(ii) the compensator over a horizon $T$ is at most
+$\kappa\varsigma\,(2\omega_{\max}+\mu)\,T$, so the process cannot explode
+on $[0,T]$, and its count is stochastically dominated by a homogeneous
+Poisson count with that mean, because the process can be built by thinning
+a Poisson process of rate $\kappa\varsigma\,(2\omega_{\max}+\mu)$ and
+thinning only removes points. This is the sense in which we call the model
+stable. The bound gives nothing more. Stationarity, ergodicity, and
+realism remain empirical questions. The ceiling is set by the fastest
+memory and is about $10^{9}$ events/s here, so it is useless as a proposal
+rate. By (iii) the rate at the current elapsed time bounds the rate for
+the rest of the gap, which gives exact thinning under a local bound
+(Section~\ref{subsec:pc-sampler}).
 
-Quadratic Hawkes processes add to the Hawkes intensity a term that is
-quadratic in past price changes \citep{blanc2017quadratic}. Fitted to
-order-book events, that quadratic kernel is well described by a diagonal
-part plus a rank-one part \citep{fosset2022nonparametric}. Our $q_t$ is a
-sum of $R$ rank-one terms with exponential kernels. Its amplitudes are
-learned per event type instead of being tied to price changes, and it
-sits inside the bounded head, so Proposition~1 still holds.
+\paragraph{Stored arrivals and the branching ratio.}
+By Proposition~1(i), $S_t$ is the expected number of arrivals that the
+field would still release if it received no further jump. We call it the
+number of \emph{stored arrivals}. $\Delta S_i$ is the number of later
+arrivals that arrival $i$ triggers, $\nu$ is a branching ratio, and
+\eqref{eq:pc-meanrate} is the mean-rate law of a Hawkes process
+\citep{Hawkes1971} with the dark rate as its baseline. The identity
+\eqref{eq:pc-balance} holds on every path, so $\nu$ can be read off any
+stream, real or simulated, as the mean of $\Delta S_i$. Proposition~2
+assumes a stationary regime and does not establish one. A jump of a given
+size raises $S$ by less when the field is larger, so the contribution of
+an arrival to $\nu$ falls as the field grows. While
+$\lVert\phi_t\rVert^2\ll1$,
+$\Delta S_i\approx\kappa\varsigma\,(\lVert J_i\rVert^2
++2\,\phi(t_i^-)^{\top}J_i)$.
 
-\paragraph{Rate-neutral mark head.}
-A one-hidden-layer MLP of width $H$ on the same $h_t$ gives
-$p(e\mid t)=\mathrm{softmax}(\mathrm{MLP}(h_t))_e$ and
-$\lambda_e=\lambda\,p(e\mid t)$, so $\sum_e\lambda_e=\lambda$ for any mark
-logits. A larger mark network, or one with further inputs such as an
-agent's quotes or the channel state, therefore changes neither the total
-rate at a given state $(h_t,Z_t)$ nor the ceiling. In closed loop, marks
-still steer the future. Each sampled type updates the backbone and,
-through \eqref{eq:intf-jump}, the channel, and can shift the realized mean
-rate.
+\paragraph{Why every mode is centered.}
+Suppose the jump of a mode had a component $J_0$ that is the same at every
+arrival. After $k$ arrivals within one memory, the mode would hold an
+amplitude near $kJ_0$ and an energy near $k^2J_0^2$, so an arrival would
+add more stored
+arrivals the more arrivals preceded it, and excitation would grow faster
+than the count. By Proposition~3 a centered jump has no such component
+under the model's own marks. Energy then grows in proportion to $k$
+(\autoref{fig:pc-method}c), and while $\lVert\phi\rVert^2\ll1$ each
+arrival adds $\kappa\varsigma\,\mathbb{E}\lVert J_i\rVert^2$ stored
+arrivals whatever preceded it, as in the linear regime of a Hawkes
+process. Two limits apply. On real data the types are the recorded ones.
+The conditional mean of a jump is then
+$G(t_i)\bigl(p^{\mathrm{data}}(\cdot\mid t_i)-p_i\bigr)$, where
+$p^{\mathrm{data}}$ is the conditional law of the recorded types, so the
+jumps keep a common component wherever $p_i$ is wrong, and what the model
+fails to predict about the direction of the flow accumulates in the slow
+modes and gives their cross term a positive mean. The centering is also
+over the type of an arrival, given that it occurs. The innovation of a
+counting process has a second part, a drift between arrivals. Adding it
+would break \eqref{eq:pc-decay} and with it Proposition~1, and we leave it
+out.
 
-\subsection{Training}
-\label{subsec:training}
+\paragraph{Three costs.}
+By Proposition~1(ii), a mode with memory $1/\omega_j$ carries at most
+$2\kappa\varsigma\,\omega_j$ events per second, so memory fixes
+brightness. A slow mode can store arrivals but releases them slowly, and a
+sustained busy period has to be rebuilt arrival by arrival through jumps
+into fast modes. After a pause of several times the longest memory the
+field is empty and $\lambda=\kappa\varsigma\mu$ whatever the history,
+because the encoder acts only at arrivals. And at a given time
+$p(\cdot\mid t)$ depends on $\phi_t$ alone, so it ranges over a family of
+dimension at most $m=18$, where a soft-max head on the encoder would read
+all $H=64$ coordinates. Section~\ref{sec:results} measures what follows
+from these limits.
+
+\subsection{Likelihood and training}
+\label{subsec:pc-training}
 \paragraph{Likelihood.}
-We minimize the negative log-likelihood of Section~\ref{sec:background},
-with a categorical mark term, over windows of $W=1024$ arrivals plus the
-next one. Every arrival, typed or not, contributes $\log\lambda$ at its
-left limit, and every typed arrival contributes its mark term. The timing
-terms, $\log\lambda$ and the compensator, train the rate head, the
-amplitudes, and the backbone. The mark term trains the mark head and the
-backbone. The probabilities inside $\hat\xi$ are constants in
-back-propagation, so the timing terms never train the mark head.
+With $\kappa=1$, Proposition~1(i) gives the negative log-likelihood of a
+stream in closed form,
+\begin{equation}
+-\log\mathcal{L}=\sum_i\Bigl[\underbrace{-\log\lambda(t_i^-)
++\varsigma\Bigl(\log\tfrac{1+\lVert\phi(t_{i-1}^+)\rVert^2}
+{1+\lVert\phi(t_i^-)\rVert^2}+\mu\,\Delta t_i\Bigr)}_{\text{time part}}
+\;\underbrace{-\log p(e_i\mid t_i^-)}_{\text{mark part}}\Bigr].
+\label{eq:pc-nll}
+\end{equation}
+Every arrival contributes the rate of its scored type at its left limit,
+$\lambda_{e_i}=\lambda\,p(e_i\mid\cdot)$, and the compensator of the gap
+that precedes it. We report the two parts separately, but they are not
+trained separately, because both read the same field.
 
-\paragraph{Per-gap quadrature.}
-The compensator is one integral per gap. Inside a gap nothing jumps. The
-backbone relaxes in closed form and so does the interference term,
-$q_{t_i+u}=\sum_r Z_r(t_i^+)^2e^{-2\omega_r u}$. We integrate each gap by
-Gauss--Legendre quadrature in $\log u$, with $Q=8$ nodes in training and
-$32$ for the validation and test losses
-(Appendix~\ref{app:method-training}), and every node is an exact
-evaluation of the rate. The cheaper right-endpoint rule,
-$\sum_i\lambda(t_i^-)(t_i-t_{i-1})$, which our earlier configuration and
-the baselines use, undercharges gaps in which $\lambda$ decays. If only
-the level $c$ of an intensity $c\,g(t)$ were free, the fitted level would
-be $\int g\,dt\,\big/\sum_i g(t_i^-)(t_i-t_{i-1})$ times the exact one,
-which exceeds one when $g$ decays in every gap, so the trained rate is
-inflated. The squared term decays in every gap and would be undercharged
-in the same way.
-% AUTHOR ACTION REQUIRED: the baselines were trained with the
-% right-endpoint rule, log lambda at typed arrivals only, and cold-start
-% validation, so their training objective is not that of the model above.
-% The quadrature needs an SS2P2-family decoder (hidden_from_right).
-% Section 4.1 states the difference; retraining the baselines under one
-% likelihood would remove it.
+\paragraph{Time resolution and precision.}
+The fastest modes have a memory of one microsecond, so the gaps must be
+exact to better than that. The cumulative timestamps of a window in single
+precision do not resolve a microsecond, so the decoder takes the gaps
+themselves. The stored gaps are single-precision differences of epoch
+seconds and are off by up to about $0.3\,\mu$s, whereas the true gaps are
+whole microseconds, so we round every observed gap to the 1\,$\mu$s tick of
+the feed. The field, the type rates, and the compensator are evaluated in
+double precision.
 
-\paragraph{Carried state (TBPTT).}
-Cold-starting every window scores its early arrivals without history and
-never fills a state whose memory exceeds the window. A window spans
-$24$--$46$\,s on average on our assets, against channel memories of up to
-$200$\,s. We therefore train with truncated backpropagation through time
-\citep{williams1990tbptt}. The training set is arranged as 64 contiguous
-lanes of non-overlapping windows. Each step processes one window per lane,
-starting from the detached final state of the lane's previous window,
-backbone and channel alike. The state resets at the start of each lane
-every epoch and at day boundaries, where the backbone returns to its
-learned initial state and $Z$ to zero. The validation and test losses
-carry the state in the same way, with one lane per daily segment, so the
-checkpoint is selected under the long histories that the model meets in
-simulation.
+\paragraph{Windows and carried state.}
+A window holds $1024$ arrivals, which span $20$\,s (BTC), $23$\,s (ETH),
+and $46$\,s (SOL) on average on the training split, against memories of up
+to $100$\,s. Cold-starting every window would score its early arrivals
+without history and never fill the slow modes. We therefore train with
+truncated backpropagation through time \citep{williams1990tbptt}. The
+training split is arranged as 64 contiguous lanes of non-overlapping
+windows. A step processes one window per lane, starting from the detached
+final state of the lane's previous window, encoder and field alike, and
+its loss is \eqref{eq:pc-nll} summed over the arrivals of a window and
+averaged over the 64 windows. The state resets at the start of each lane
+every epoch and at day boundaries, where the encoder returns to its
+learned initial state and the field to zero. The validation and test
+losses carry the state in the same way, along the whole day in one lane.
 
-\paragraph{Channel initialization.}
-The amplitudes cannot start at zero, because $q_t$ is quadratic in $\Xi$
-and its gradient vanishes there. We set $\xi_{e,r}=\epsilon_e\,\eta_r$,
-where $\epsilon_e\in\{-1,0,+1\}$ is the direction in which type $e$ moves
-the price: $+1$ for a market order that consumes the ask and for an
+\paragraph{Two passes per window.}
+The jump of arrival $i$ needs $p_i$, which depends on the field and so on
+every earlier jump of the window. A window therefore takes two passes. The
+encoder is evaluated first for the whole window by the parallel scan,
+which gives every kick size. A sequential pass without gradients then
+advances the field arrival by arrival and records the $p_i$. With these
+probabilities fixed, the jumps are known, and the field is rebuilt with
+gradients by a second parallel scan of the linear recursion
+\eqref{eq:pc-decay}--\eqref{eq:pc-jump}.
+
+\paragraph{Starting values.}
+The starting values follow from two targets, a branching ratio and a small
+field. Let $\bar\lambda_{\mathrm{tr}}$ be the arrival rate of the training
+split and $\pi_\pm$ the share of training arrivals whose scored type moves
+the price, that is, a market order or an inside-spread order. While the
+field is small, an arrival that
+adds energy $\lVert J\rVert^2$ triggers $\varsigma\lVert J\rVert^2$ later
+arrivals (Section~\ref{subsec:pc-cost}). The channel starts with a
+branching ratio $\nu_Z=0.1$ and the background with $\nu_B=0.3$, each
+spread evenly over its modes, and the dark rates supply the rest of the
+rate. The gain starts at the value for which the arrivals stored in the
+field at these sizes are a tenth of the gain, which keeps the starting
+energy near $0.1$:
+\begin{equation}
+\varsigma_0=\frac{\bar\lambda_{\mathrm{tr}}}{2\times0.1}
+\sum_{j=1}^{R}\Bigl(\frac{\nu_Z}{R}
++\frac{\nu_B}{R_B}\Bigr)\frac{1}{\omega_j},
+\qquad
+\varsigma_0\,\mu=\bar\lambda_{\mathrm{tr}}\,(1-\nu_Z-\nu_B),
+\label{eq:pc-init}
+\end{equation}
+with the sum over the nine memories, which the two groups share, and the
+dark rates equal across types. Here $\varsigma_0$ is the starting value of
+the gain. The channel table starts at $\xi_{e,j}=\epsilon_e\,\eta$ in
+every channel mode $j$, with the scale
+$\eta=\sqrt{\nu_Z/(\pi_\pm\varsigma_0R)}$, where
+$\epsilon_e\in\{-1,0,+1\}$ is the direction in which type $e$ moves the
+price: $+1$ for a market order that consumes the ask and for an
 inside-spread order on the bid, $-1$ for a market order that consumes the
 bid and for an inside-spread order on the ask, and $0$ for limit and
-cancel orders. The scale $\eta_r$ is chosen so that
-$\mathbb{E}[q_t]\approx q_{\mathrm{init}}=0.06$ at the start of training
-(Appendix~\ref{app:method-training}). All entries of $\Xi$ are then
-learned freely. We set $R$, the memories, and $q_{\mathrm{init}}$ once and
-did not tune them. We train for 12 epochs with AdamW and keep the
-best-validation checkpoint; the backbone and channel recursions run as a
-Hillis--Steele parallel scan \citep{hillis1986scan}.
+cancel orders. Every channel mode thus starts as the surprise in the
+signed order flow at its memory, and the trainable parameters are the
+ratios $\xi_{e,j}/\eta$. The background table starts standard normal, $V$
+is Xavier-uniform with $b_V=0$, and
+$\theta=\sqrt{\nu_B/(0.2\,\varsigma_0R_B)}$ in every mode, where $0.2$ is
+the mean square of an entry of $Vg$ at initialization. $U$ starts from a
+standard normal matrix. \autoref{tab:pc-init} lists the resulting values.
+All of these are then learned freely, except $\theta$ and the memories. We
+set $R$, $R_B$, the memories, $\nu_Z$, $\nu_B$, and the starting energy
+once and did not tune them.
 
-\subsection{Simulation and rate calibration}
-\label{subsec:simcal}
-\label{sec:calibration}
-Sampling, and rescaling the simulated intensity by a constant $\kappa$,
-rely on three properties of the rate head that the \sppp{} rate lacks
-(Appendix~\ref{app:method-s2p2-lacks}): (P1)~the ceiling $\bar\lambda$,
-which holds at every state and depends on no weight other than
-$\varsigma$; (P2)~a rate that is linear in $\varsigma$, a parameter that
-neither the mark head nor the channel uses; (P3)~a gain
-$\partial\lambda/\partial z_{\mathrm{raw}}
-=\varsigma\,\sigma(z)\,\sigma(z_{\max}-z_{\mathrm{raw}})$ that vanishes as
-$\lambda\to\bar\lambda$. The interference term enters the head only
-through $z_{\mathrm{raw}}$, so all three hold with the channel.
+\begin{table}[!htb]
+\centering\small
+\caption{Starting values that follow from \eqref{eq:pc-init}: the
+training-split rate $\bar\lambda_{\mathrm{tr}}$, the share $\pi_\pm$ of
+training arrivals whose scored type moves the price, and the resulting
+gain $\varsigma_0$, dark rate $\varsigma_0\mu$, channel scale $\eta$, and
+kick scale $\theta$.}
+\label{tab:pc-init}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+asset & $\bar\lambda_{\mathrm{tr}}$ (arrivals/s) & $\pi_\pm$ & $\varsigma_0$ & $\varsigma_0\mu$ (arrivals/s) & $\eta$ & $\theta$\\
+\midrule
+BTC & $51.41$ & $0.081$ & $1269.3$ & $30.84$ & $0.0104$ & $0.0115$\\
+ETH & $45.00$ & $0.092$ & $1111.1$ & $27.00$ & $0.0104$ & $0.0122$\\
+SOL & $22.43$ & $0.143$ & $553.9$ & $13.46$ & $0.0118$ & $0.0173$\\
+\bottomrule
+\end{tabular}
+\end{table}
 
-\paragraph{Exact thinning (P1).}
-We sample by Ogata thinning. Candidate times arrive as a Poisson process
-of constant rate $\kappa\bar\lambda$, and a candidate at time $t$ is
-accepted with probability $\lambda(t)/\bar\lambda$. An accepted candidate
-draws its type from $p(\cdot\mid t)$ and updates the backbone and the
-channel. By (P1) the sampler is exact for the model's intensity, with no
-bound search, no time grid, and no cap on the number of proposals in a
-gap. Each proposal costs one closed-form evaluation of the state, and the
-state advances at $O(1)$ cost per arrival
-(Appendix~\ref{app:method-sim}). The fraction
-of proposals accepted equals the mean rate divided by the ceiling, so
-thinning spends about $\mathrm{softplus}(z_{\max})/\ln 2\approx20$
-proposals per arrival when the mean rate is near the neutral rate. The
-weight-dependent bound of \sppp{} can far exceed the realized rates, and
-an estimated bound $\hat M$ can be exceeded, in which case thinning
-samples $\min(\lambda,\hat M)$. Models without a closed-form ceiling
-therefore invert the compensator on a time grid, which is exact only up to
-the grid.
-% NOTE (2026-11-19): the exact sampler (--sampler thinning-exact) has no
-% force-accept and logs, per roll-out, the acceptance rate, the largest
-% lambda/ceiling, and the number of gaps that needed more than 200
-% proposals (about 17-19 thousand of roughly one million scored arrivals
-% on the ETH roll-outs, each of which the old 200-proposal cap would have
-% cut). Measured acceptance on those roll-outs is 0.054-0.070. The
-% inversion sampler of the baselines is unchanged: 64 log-spaced points to
-% a 10 s horizon, intensity frozen beyond it, gaps clamped at 40 s.
+\paragraph{Optimization.}
+We train for 12 epochs with AdamW at learning rate $2\times10^{-3}$ and
+weight decay $10^{-6}$, with gradient-norm clipping at $0.5$, TF32 matrix
+multiplies in the encoder, and no dropout. The learning rate is halved
+after six epochs without validation improvement (ReduceLROnPlateau, factor
+$0.5$, patience 5). After every epoch we evaluate the validation loss with
+carried state and keep the checkpoint with the lowest value. We train
+three seeds per asset. The model has $56{,}675$ parameters, of which
+$3{,}102$ belong to the field ($U$, the two tables, $V$ and $b_V$, the
+gain, and the dark rates) and the rest to the embedding, the encoder, and
+the gate.
 
-\paragraph{Carried-state roll-outs with a burn-in.}
+\subsection{Sampling: thinning under a local bound}
+\label{subsec:pc-sampler}
+We sample by Ogata thinning \citep{lewis1979thinning,ogata1981lewis} with
+a bound that follows the rate down. Let the last arrival be at $t_i$ and
+let a sequence stand at elapsed time $\tau_0\ge0$ with no arrival in
+$(t_i,t_i+\tau_0]$.
+\begin{enumerate}\setlength\itemsep{1pt}
+\item Set the bound $\lambda^*=\lambda(t_i+\tau_0)$. By
+  Proposition~1(iii) it dominates $\lambda(t_i+\tau)$ for every
+  $\tau\ge\tau_0$ until the next arrival.
+\item Draw the next proposal time $\tau$ after $\tau_0$ from a Poisson
+  process of rate $\lambda^*$, evaluate $\lambda(t_i+\tau)$ from the decay
+  \eqref{eq:pc-decay}, and accept with probability
+  $\lambda(t_i+\tau)/\lambda^*$.
+\item If the proposal is rejected, set $\tau_0=\tau$ and return to step 1.
+  A Poisson proposal process can be restarted at any time, so the smaller
+  bound is valid from $\tau$ on.
+\item If it is accepted, the next arrival is at $t_{i+1}=t_i+\tau$. Draw
+  its type from $p(\cdot\mid t_{i+1}^-)$, evaluate the encoder at the left
+  limit, apply the jump \eqref{eq:pc-jump} and the impulse
+  \eqref{eq:pc-backbone}, and continue from $\tau_0=0$.
+\end{enumerate}
+\autoref{fig:pc-method}b shows one gap. The sampler is exact for the
+model's intensity, with no time grid, no bound search, and no cap on the
+number of proposals in a gap. Our implementation draws blocks of eight
+consecutive proposals under the bound of the start of the block, evaluates
+the rate at all eight in one call, and lowers the bound between blocks.
+Every sequence of a batch keeps its own clock. The thinning rounds read
+the field only, and the encoder and the jump are evaluated once per
+arrival. The global ceiling of Proposition~1(ii) is not used. Because the
+expression in Proposition~1(i) is increasing in the length of the gap, the
+next arrival can also be drawn by solving it for a unit-exponential
+variate; we use this second sampler only as a check.
+
+Two checks cover the sampler. Streams of more than $20{,}000$ arrivals
+drawn by thinning from a randomly initialized model have rescaled gaps,
+computed with Proposition~1(i), whose mean is within $0.03$ of one and
+whose Kolmogorov--Smirnov (KS) distance from the unit exponential is below
+$0.02$. Their mean rate and type frequencies agree with those of streams
+drawn by inversion, within four standard errors and within $0.02$, and no
+proposal met a rate above its bound (Appendix~\ref{sec:appendix}).
+
+\subsection{Roll-outs and rate calibration}
+\label{subsec:pc-sim}
+\paragraph{Roll-outs.}
 A roll-out starts from a state carried over real history. We teacher-force
-the first $48$ contiguous windows of the test split as one stream and
-start sequence $i=1,\dots,32$ from the state after window $16+i$. Each
-sequence then runs free for a burn-in of $900$\,s, which we discard, and
-for the $600$\,s that we score. A state inherited from real history need
-not be typical of the model's own samples, and it relaxes over several
-channel memories. Without the burn-in that relaxation is a trend in the
-scored rate, and a trend inflates count dispersion at long scales.
+the first $48$ contiguous windows of a split as one stream and start
+sequence $q=1,\dots,32$ from the state after window $16+q$. Each sequence
+then runs free for a burn-in of $900$\,s, nine times the longest memory,
+which we discard, and for the $600$\,s that we score. A state inherited
+from real history need not be typical of the model's own samples. Without
+the burn-in its relaxation is a trend in the scored rate, and a trend
+inflates the dispersion of counts at long windows.
 
-\paragraph{Rate calibration (P2).}
+\paragraph{Why a calibration constant, and why it is exact.}
 A model that is calibrated one step ahead can still run at another mean
 rate on its own samples, because the likelihood scores the rate on real
 histories only and leaves the feedback from sampled arrivals
-unconstrained. The ceiling bounds a roll-out's mean rate but does not set
-it. We therefore scale each checkpoint's simulated intensity by a constant
-$\kappa$ chosen to match its validation-split rate $r^*$. By (P2),
-$\kappa\lambda$ is the same head with $\varsigma\to\kappa\varsigma$: it is
-still an \ssppp{} model, with exact ceiling $\kappa\bar\lambda$ and, at
-every state, the same $p(e\mid t)$ and the same channel jumps. For a
-softplus rate without a scale, $\kappa\,\mathrm{softplus}(\cdot)$ leaves
-the model family. One constant fixes only the mean rate, not the shape of
-the intensity.
+unconstrained. We therefore scale each checkpoint's simulated intensity by
+a constant $\kappa$ chosen to match a target rate
+$\bar\lambda_{\mathrm{tgt}}$ measured on the validation split. In
+\eqref{eq:pc-rate} $\kappa$ multiplies the gain, which neither
+the decay, the jumps, nor $p(\cdot\mid t)$ uses, so $\kappa\lambda$ is the
+same model with $\varsigma\to\kappa\varsigma$. Propositions~1 to~3 hold
+for it, with the same type distribution and the same jumps at every state.
+One constant fixes the mean rate only, not the shape of the intensity.
 
-\paragraph{What the bounds give calibration, and what they do not (P1, P3).}
-Let $r(\kappa)$ be the expected closed-loop mean rate. Propositions~1
-and~2 give $\kappa\underline{\lambda}\le r(\kappa)\le\kappa\bar\lambda$,
-so every solution of $r(\kappa)=r^*$ lies in
-$[r^*/\bar\lambda,\,r^*/\underline{\lambda}]$, and quartering $\kappa$
-from 1 brings $r(\kappa)$ below $r^*$ within
-$\lceil\log_4(\bar\lambda/r^*)\rceil$ steps. The difficulty is
-sensitivity. For a linear Hawkes process with baseline $\mu$ and branching
-ratio $n$, $r(\kappa)=\kappa\mu/(1-\kappa n)$ for $\kappa n<1$, and
-$d\log r/d\log\kappa=1/(1-\kappa n)$ diverges as $\kappa n\to1$; there,
-small changes in $\kappa$ or in the sampling seed move the rate greatly.
-The \ssppp{} head limits this feedback only near the ceiling. The ceiling
-caps any runaway at $\kappa\bar\lambda$ (P1), and the vanishing gain (P3)
-makes each further event raise the rate by less as the ceiling
-approaches. A larger $z_{\max}$ moves this protection away from typical
-rates and leaves the feedback undamped over a wider range, and the self
-term of the channel is a further source of excitation. The bounds
-therefore guarantee a bracket and a finite rate. They do not guarantee a
-smooth or monotone response; the continuity and monotonicity of $r$ are
-unproven, and Section~\ref{sec:res-calibration} reports how the response
-behaves at $z_{\max}=14$.
+\paragraph{Sensitivity.}
+Write $\bar\lambda(\kappa)$ and $\nu(\kappa)$ for the arrival rate and the
+branching ratio of the roll-outs at the constant $\kappa$. By
+Proposition~2,
+$\bar\lambda(\kappa)=\kappa\varsigma\mu/(1-\nu(\kappa))$. While the field
+is small, $\nu$ is itself proportional to $\kappa$, so
+$d\log\bar\lambda/d\log\kappa\approx1/(1-\nu)$. At $\nu=0.8$, a change of
+$1\%$ in $\kappa$ then moves the rate by about $5\%$. The response is
+steep but it has the form of the Hawkes law, for which $1/\bar\lambda$ is
+linear in $1/\kappa$. We neither assume nor prove that $\bar\lambda$ is
+monotone in $\kappa$.
 
-\paragraph{Calibration protocol.}
-Starting from $\kappa=1$, we bracket $r^*$ by factors of 4 and bisect in
-$\log\kappa$ until a probe lands within $5\%$ of $r^*$. If ten bisection
-steps yield no accepted probe, we fit the probes near the target by the
-Hawkes law above, which is linear in $(1/\kappa,1/r)$, and accept its
-root if three larger probes average within $10\%$. A full-scale validation
-roll-out must then land within $15\%$; after a miss we recalibrate once
-with full-scale probes. A checkpoint fails if the search does not converge
-or if the second verification misses. Probes and verification run on the
-validation split with the sampler, warm start, and burn-in of the scored
-roll-outs. We calibrate each checkpoint once and reuse its $\kappa$ for
-every roll-out seed (Appendix~\ref{app:method-calibration}).
+\paragraph{Protocol.}
+The target $\bar\lambda_{\mathrm{tgt}}$ is the arrival rate of the first
+4096 windows of the validation day. A \emph{probe} at a given $\kappa$
+runs 8 sequences under
+a fixed seed with the sampler above, warm-started on the validation split
+as described, with the burn-in of $900$\,s and a measured span of
+$600$\,s.
+\begin{enumerate}\setlength\itemsep{1pt}
+\item Probe $\kappa=1$. If its rate is within $5\%$ of
+  $\bar\lambda_{\mathrm{tgt}}$, accept.
+\item Otherwise multiply or divide $\kappa$ by $1.25$ until the target is
+  bracketed.
+\item Bisect the bracket in $\log\kappa$ for at most ten steps. A probe
+  within $5\%$ of $\bar\lambda_{\mathrm{tgt}}$ is accepted in the first
+  four steps. From the fifth step on it is accepted only if its rate,
+  pooled by sequence count with two 16-sequence probes under other seeds,
+  is still within $5\%$; otherwise the bisection continues on the pooled
+  rate.
+\item If the bisection ends without an accepted probe, fit
+  $1/\bar\lambda=\beta_1/\kappa+\beta_0$, with coefficients $\beta_0$ and
+  $\beta_1$, to the probes whose rate is within a factor of three of the
+  target, solve for the $\kappa$ at which the fit gives
+  $\bar\lambda_{\mathrm{tgt}}$, and accept the root if three 32-sequence
+  probes under different seeds average within $10\%$.
+\item Verify the accepted $\kappa$ with a full-scale validation roll-out
+  of 32 sequences under a second seed, which must land within $15\%$ of
+  $\bar\lambda_{\mathrm{tgt}}$. After a miss, repeat steps 1 to 4 once
+  with 32-sequence probes and verify again.
+\end{enumerate}
+A checkpoint fails calibration if the bracketing fails, if the fitted root
+misses its confirmation, or if the second verification misses. The
+$\kappa$ of a checkpoint is found once, on the validation split, and
+reused for every roll-out seed on the test split. Probe seeds are
+deterministic, so a repeated search reproduces its probes exactly.

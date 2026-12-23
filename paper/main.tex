@@ -3,8 +3,9 @@
 \usepackage{iclr2027_conference,times}
 
 % Optional math commands from https://github.com/goodfeli/dlbook_notation.
-% Disabled: the paper carries its own notation (see NOTATION.md); loading the
-% dlbook macros risks silent clashes.
+% Disabled: the paper carries its own notation (Section 2,
+% section/notation.tex; NOTATION.md is the older reference carried over from
+% the TFOW paper); loading the dlbook macros risks silent clashes.
 %\input{math_commands.tex}
 
 \usepackage{hyperref}
@@ -15,39 +16,50 @@
 \usepackage{amsmath}
 \usepackage{amsfonts}
 \usepackage{booktabs}
+\usepackage{array}      % ragged p-columns of the notation table
+\usepackage{longtable}  % the notation table of Section 2 runs over pages
 \usepackage{bm}
 \usepackage{xspace}
 
 % Macros
+% \ssppp is the model of the Methods section: the photon-counting rate law with centred
+% jumps on the S2P2 state-space backbone (the code's mimic2 with
+% --mimic2-bg-centre). Since 2026-12-02 the paper documents this model and
+% its one experiment (Coinbase BTC, ETH, SOL, 8-14 October 2026) only. The
+% earlier models and every earlier experiment (softmin head with the
+% interference channel on ETH, the three-asset benchmark, the Fano-gap study,
+% the wash-trading study) are no longer input; their sources remain in
+% section/ and the last paper that contained them is archived in
+% paper_archive/2026-12-02_softmin_interference_pre_photon_counting/.
 \newcommand{\ssppp}{SS2P2\xspace}
 \newcommand{\sppp}{S2P2\xspace}          % the published model of Chang et al.
-\newcommand{\spppu}{S2P2\xspace}         % our factorized, uncapped benchmark variant
-                                          % (same label by author choice; its ablation
-                                          % status is disclosed in Background)
-\newcommand{\spppub}{S2P2\textsubscript{pub}\xspace} % faithful published configuration
-% \ssppp is the model of Section 3 (bounded rate head with the interference
-% channel, z_max = 14, quadrature likelihood). \sspppsix is the earlier
-% configuration that the three-asset benchmark, the Fano-gap study and the
-% wash-trading study in the appendix were run with: z_max = 6, no channel,
-% right-endpoint compensator, cold-start validation.
-\newcommand{\sspppsix}{SS2P2\textsubscript{6}\xspace}
-\newcommand{\nhp}{\textsc{nhp}\xspace}
 
-% Float placement: the experiments section carries six large floats; defaults
-% strand them on trailing float pages.
+% Float placement: the methods and evaluation sections carry many floats;
+% defaults strand them on trailing float pages.
 \renewcommand{\topfraction}{0.95}
 \renewcommand{\textfraction}{0.05}
 \renewcommand{\floatpagefraction}{0.8}
 
 \title{SS2P2: A Stable State-Space Point Process \\ for Limit-Order-Book Simulation}
 
-% Authors must not appear in the submitted version. They should be hidden
-% as long as the \iclrfinalcopy macro remains commented out below.
-% Non-anonymous submissions will be rejected without review.
-\author{Anonymous authors\\
-Paper under double-blind review}
+% Author list (set 2026-12-20): Honglin Fu, Tomaso Aste, Jiahua Xu.
+% Authors must not appear in the submitted version. The ICLR style hides
+% them as long as the \iclrfinalcopy macro remains commented out below: the
+% title block then reads "Anonymous authors / Paper under double-blind
+% review" and the PDF metadata carry no names. Non-anonymous submissions
+% will be rejected without review.
+% Affiliations and contact addresses are not filled in yet; they go on the
+% lines after the names, separated by \\.
+\author{Honglin Fu, Tomaso Aste \& Jiahua Xu}
 
-%\iclrfinalcopy % Uncomment for camera-ready version, but NOT for submission.
+% Uncomment for a version that requires the author list (camera-ready), but
+% NOT for submission. The running head then reads "Published as a conference
+% paper at ICLR 2027"; for a preprint, put \lhead{Preprint} after \maketitle.
+%\iclrfinalcopy
+% The names enter the PDF metadata only when the title block prints them.
+\ificlrfinal
+  \hypersetup{pdfauthor={Honglin Fu, Tomaso Aste, Jiahua Xu}}
+\fi
 \begin{document}
 
 \maketitle
@@ -55,14 +67,16 @@ Paper under double-blind review}
 \input{section/abstract}
 
 \input{section/intro}
-\input{section/background}
-\input{section/method}
-\input{section/experiments_full}   % Section 4: the model of Section 3 on ETH
+\input{section/notation}           % Section 2: every symbol, with the place of its definition (added 2026-12-02)
+\input{section/background}         % Section 3
+\input{section/method}             % Section 4: data, events, model, training, sampling, calibration
+\input{section/photon_counting}    % Section 5: the rate law in photon counting
+\input{section/experiments_pc}     % Section 6: evaluation on BTC, ETH, SOL, 8-14 October 2026
 \input{section/conclusion}
-% Main text ends here (10-page limit in the discussion phase and for the
-% camera-ready; the statements, references and appendices do not count).
-% The three-asset benchmark (section/experiments.tex), the Fano-gap study
-% and the wash-trading study moved to the appendix on 2026-11-19.
+% Main text ends here. NOTE (2026-12-02): the methods and the evaluation are
+% documented in full in the main text at the author's request, so the main
+% text is longer than the 10 pages that ICLR allows; a submission needs the
+% detail moved to the appendix.
 
 \subsection*{AI use statement}
 % Required by ICLR 2027; does not count toward the page limit.
@@ -70,41 +84,34 @@ We used large language models for five tasks. They helped draft and edit
 the text, including a full prose pass over the submitted version. They
 found related work. They assisted research execution, for example by
 auditing our implementation against the published \sppp{} code and by
-writing the analysis and plotting scripts and the wash-trading detector.
-They drafted sections of the paper. They proved and checked mathematical
-claims, such as the bounds in Section~\ref{subsec:model} and
-Appendix~\ref{sec:appendix}. We reviewed every piece of AI-assisted work
-and take responsibility for the final content, including text, claims, and
-artifacts produced with that assistance.
+writing the analysis and plotting scripts. They drafted sections of the
+paper. They proved and checked mathematical claims, such as the
+propositions of Section~\ref{subsec:pc-props}. We reviewed every piece of
+AI-assisted work and take responsibility for the final content, including
+text, claims, and artifacts produced with that assistance.
 
 \subsection*{Reproducibility statement}
 % Recommended by ICLR 2027; does not count toward the page limit.
 % TODO(author): add the code URL once the anonymized repository exists.
-Appendix~\ref{sec:appendix} states the three propositions with their
-proofs, the calibration protocol with the per-checkpoint multipliers
-$\kappa$, the metric definitions (NLL quadrature, conditional type
-accuracy, expected-time MAE), the order-flow proxy behind the stylized-fact
-battery, the model and training configuration (optimizer, schedule, seeds,
-$z_{\max}$, the quadrature, the $\varsigma$ and channel initialization),
-and the dataset facts (assets, splits, event construction, test-event
-counts). Appendix~\ref{sec:experiments} gives the protocol of the earlier
-three-asset benchmark. Appendix~\ref{sec:appx-wash}
-states the wash-trading detector's thresholds and the planting protocol of
-its recall study, and its tables are generated from the detector outputs
-by a script in the submission. Every roll-out is seeded and deterministic.
-Scripts that regenerate every table and figure from the raw results
-accompany the submission.
+Section~\ref{sec:method} states the event construction, the model, the
+three propositions with their proofs, the likelihood, the starting values,
+the optimizer, the sampler, and the calibration protocol.
+Section~\ref{sec:results} states the data and its splits, the
+configuration, the compute, the metric definitions, and the outcome of
+every one of the nine checkpoints. Appendix~\ref{sec:appendix} lists the
+checks of the implementation. Every roll-out is seeded and deterministic.
+A script that regenerates every table entry and figure of
+Section~\ref{sec:results} from the result files accompanies the
+submission.
 
 \bibliography{orderbook_references,references}
 \bibliographystyle{iclr2027_conference}
 
 \appendix
-\input{section/appendix}           % A: propositions, protocol, configuration, data
-\input{section/experiments}        % B: three-asset benchmark of \sspppsix
-\input{section/appx_experiments}   %    its baseline details and per-asset pattern
-\input{section/fano_gap}           % C: the linear-ground alternative
-\input{section/wash_trading}       % D: wash-trading application
-% section/appx_wash_trading.tex is a superseded version of Appendix D and is
-% not input. Wash tables come from scripts/wash/collect_results.py.
+\input{section/appx_pc}            % A: checks of the implementation, extended related work
+% Not input since 2026-12-02 (earlier models and experiments, kept on disk):
+% section/appendix.tex, appx_data.tex, appx_background.tex, appx_method.tex,
+% experiments_full.tex, experiments.tex, appx_experiments.tex, fano_gap.tex,
+% wash_trading.tex, appx_wash_trading.tex.
 
 \end{document}

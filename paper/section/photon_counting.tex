@@ -1,0 +1,129 @@
+% Written 2026-12-02 (Section 5 since the Notation section was added on the
+% same day, Section 4 before). Until then this file was Appendix E, "A
+% Photon-Counting Form of the Rate", which specified the model as a variant
+% that had not been trained. The model is now the Methods section
+% (section/method.tex), and this section states how the same rules are used
+% in physics. The previous text is kept in
+% paper_archive/2026-12-02_softmin_interference_pre_photon_counting/.
+%
+% References added for this section (references.bib): glauber1963quantum,
+% kelley1964theory, fano1947ionization, hanbury1956correlation,
+% mandel1979sub, srinivas1981photon, carmichael1993open,
+% reck1994experimental, wiseman1993quantum, wiseman2010quantum.
+% AUTHOR ACTION REQUIRED: the bibliographic details of these ten entries
+% were written from memory; check each against its source before
+% submission.
+
+\section{The Rate Law in Photon Counting}
+\label{sec:photon}
+
+Every rule of Section~\ref{subsec:pc-model} except the jumps is the
+standard description of detectors that count the light leaking from a
+damped system. This section states that description, lists the
+correspondence (Table~\ref{tab:photon}), and says where the model departs
+from it.
+
+\paragraph{Counting a field.}
+Given the light that falls on it, a photodetector clicks as a Poisson
+process whose rate is proportional to the intensity
+$\lvert E(t)\rvert^2$ of the field amplitude $E(t)$
+\citep{mandel1959fluctuations}. In the quantum theory the rate is the
+expectation of the normally ordered intensity
+\citep{glauber1963quantum,kelley1964theory}. Amplitudes from several
+sources add before the square, so the detector sees their interference.
+A random intensity makes the counts over-dispersed. If $\Lambda_\Delta$ is
+the intensity integrated over a window of length $\Delta$, in units of
+expected counts, the count $N_\Delta$ of the window has
+$\mathrm{Var}(N_\Delta)=\mathbb{E}[N_\Delta]+\mathrm{Var}(\Lambda_\Delta)$.
+The excess of the Fano factor
+$F(\Delta)=\mathrm{Var}(N_\Delta)/\mathbb{E}[N_\Delta]$
+\citep{fano1947ionization} over one separates bunched light from
+antibunched light \citep{hanbury1956correlation,mandel1979sub}.
+Section~\ref{sec:results} uses the same statistic for order flow.
+
+\paragraph{Counting the light of a damped system.}
+For a system that emits what the detectors count, the theory of continuous
+photon counting \citep{srinivas1981photon} and the quantum-jump method
+\citep{dalibard1992wave,carmichael1993open,plenio1998quantum} describe the
+record click by click. The system has a state vector $\psi$, and detector
+$e$ has a jump operator $L_e$ with adjoint $L_e^{\dagger}$. While no
+detector clicks, the unnormalized state obeys
+$\dot\psi=-\tfrac12\sum_eL_e^{\dagger}L_e\,\psi$, where the dot is the
+time derivative, to which the
+system's own Hamiltonian evolution is added. Detector $e$ clicks at rate
+$\lVert L_e\psi\rVert^2/\lVert\psi\rVert^2$, and
+$\log\lVert\psi\rVert^2$ falls at exactly the total click rate, so the
+probability of no click over an interval is the ratio of the squared norms
+at its two ends. Physicists use this in two ways. As a numerical method
+it replaces the master equation of an open quantum system by sampled
+trajectories, in which the next click time is drawn from that ratio. As a
+description of an experiment it gives the state of one monitored emitter
+given its record, for example through the dark and bright periods of a
+single trapped ion \citep{plenio1998quantum}.
+
+The model of Section~\ref{subsec:pc-model} is one instance. The system has
+a level $\lvert0\rangle$ that does not decay and $m$ excited levels
+$\lvert j\rangle$, its state is
+$\psi=\lvert0\rangle+\sum_j\phi_j\lvert j\rangle$, it has no Hamiltonian,
+and detector $e$ has $L_e=\lvert0\rangle\langle\chi_e\rvert$. Then
+$\lVert L_e\psi\rVert^2/\lVert\psi\rVert^2$ is the field term of
+\eqref{eq:pc-rate}, the damping
+$\tfrac12\sum_eL_e^{\dagger}L_e=\mathrm{diag}(0,\omega_1,\dots,\omega_m)$
+is \eqref{eq:pc-decay}, and the no-click probability is
+Proposition~1(i) for $\varsigma$ identical emitters observed together by
+detectors with dark counts. The orthonormal columns of $U$ say that the
+optics between the emitter and the detectors loses no light. A lossless
+network of beam splitters applies a unitary map to its input modes
+\citep{reck1994experimental}, so it moves light among the detectors and
+leaves the total flux unchanged. The energy of mode $j$ decays at
+$2\omega_j$ because that is the rate at which the mode leaks to the
+detectors, which is why a mode cannot both hold its energy for long and
+shine brightly (Section~\ref{subsec:pc-cost}).
+
+\begin{table}[!htb]
+\centering\small
+\caption{The model of Section~\ref{subsec:pc-model} read as photon
+counting.}
+\label{tab:photon}
+\begin{tabular}{@{}ll@{}}
+\toprule
+model & photon counting \\
+\midrule
+mode amplitude $\phi_j$; the $1$ in $1+\lVert\phi\rVert^2$ & amplitude of excited level $j$; the level that does not decay \\
+decay rate $\omega_j$, energy decay rate $2\omega_j$ & half the linewidth of level $j$; its emission rate \\
+analyser $\chi_e$; orthonormal $U$ & jump operator of detector $e$; lossless interferometer \\
+type $e_i$ of an arrival; dark rate $\mu_e$ & the detector that clicked; its dark-count rate \\
+gain $\varsigma$ & number of identical emitters observed together \\
+stored arrivals $S_t=\kappa\varsigma\log(1+\lVert\phi_t\rVert^2)$ & expected number of photons still to be emitted \\
+compensator of a gap, Proposition~1(i) & minus the logarithm of the no-click probability \\
+centered jump \eqref{eq:pc-jump} & state driven by the innovation of the record \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Records that drive the state.}
+In homodyne detection the light from the system is mixed with a strong
+reference beam, and the state given the record is driven by the measured
+photocurrent minus its expected value given the past, the
+\emph{innovation} of the record
+\citep{wiseman1993quantum,wiseman2010quantum}. The counting form of the
+same equation is driven by $dN_e-\mathbb{E}[dN_e\mid\text{past}]$, where
+$dN_e$ is the increment of the count of detector $e$. In both,
+only the unexpected part of the record moves the state. The centered
+jumps of \eqref{eq:pc-jump} apply this rule to the type of each arrival.
+
+\paragraph{Where the model departs.}
+A click on a physical emitter removes one quantum. The state after the
+click is $L_e\psi$, which here is $\lvert0\rangle$, and the emitter stays
+dark until something excites it again. The model does the opposite. An
+arrival leaves the field in place and adds a jump to it, as if every click
+triggered a pump that re-excites the levels. This feedback, which passive
+photon counting does not have, is what makes arrivals cluster. Centered
+jumps add with random signs, as the fields of incoherent sources do, and
+the energy that they build grows with the number of clicks. Jumps with a
+common component add in phase, as a coherent drive does, and the energy
+grows with the square of that number (Section~\ref{subsec:pc-cost}). Three
+further differences are that the field is real and has no Hamiltonian, so
+the interference is static and shows no beats, that the centering covers
+the type and not the time of an arrival, and that $\varsigma$ is not
+restricted to an integer.

@@ -1,39 +1,52 @@
 \section{Discussion and Conclusion}
 \label{sec:conclusion}
 
-\ssppp{} puts three things in one decoder: a rate with a closed-form
-ceiling, a signed channel through which pairs of arrivals reinforce or
-cancel, and marks that cannot change the total rate. Training it on the
-function that the sampler evaluates, with an exact compensator per gap and
-carried state, gave on ETH a better likelihood than every baseline and
-than our earlier configuration, rescaled gaps that are close to
-exponential, and, on the checkpoint that calibrates, closed-loop count
-dispersion within a factor of three of real order flow from 1 to 50\,s,
-where the earlier configuration was low by an order of magnitude at the
-long end.
+\ssppp{} gives a neural point process the rate law of photon counting: one
+field of decaying modes whose squared projections are the type rates, a
+compensator in closed form, a rate that never rises between arrivals, and
+centered jumps through which only the unexpected part of an arrival moves
+the state. On three Coinbase assets the properties that the form promises
+hold on trained models. Training and evaluation need no quadrature,
+thinning under the local bound costs fewer than three proposals per
+arrival, the simulated mean rate follows the branching law to within
+$1\%$, and all nine checkpoints pass verified calibration, with
+multipliers between $1.13$ and $1.40$ and a response that rises with the
+multiplier.
 
-The same experiments set the limits of the claim. The dispersion gain
-belongs to the looser cap and the training, since the no-channel arm
-shares it. The channel carries a large signal on real histories, where
-direction persists beyond what the mark head predicts, and almost none in
-the model's own samples, where by construction it has mean zero; until the
-sampled marks reproduce that persistence, the channel is a diagnostic of
-what the marks miss more than a source of dispersion. And at $z_{\max}=14$
-the closed-loop rate is steep in the calibration constant, so only one of
-three seeds passes a verification that the earlier configuration passed
-on nine of nine checkpoints. The ceiling keeps every roll-out finite; it does not make the mean
-rate easy to set.
+The same experiment sets the limits of the model in its present form. Its
+one-step timing is not calibrated. The rescaled gaps have a mean of
+$0.88$ to $0.99$ and a variance of $1.5$ to $2.5$. Its type distribution,
+which is read from 18 modes and a set of constant dark rates, has a
+perplexity of $27$ to $38$ over 68 types. On its own samples it runs at
+$28$ to $52\%$ of the data rate until the calibration constant raises its
+branching ratio. And its roll-outs under-disperse at long windows. Inside
+a 600\,s stretch they come within about $20\%$ of the real Fano factor at
+1\,s on ETH and SOL and reach $0.12$ to $0.64$ of it at 50\,s on the three
+assets; their signed flow is close to white at the scale of a second,
+where the real one is persistent; and they have too few quiet seconds. The
+field diagnostics give one account of the last three. On real history the
+slow modes fill through cross terms, the products of jumps that the type
+distribution failed to predict, and the branching ratio is higher for it.
+On the model's own samples the jumps are centered, the cross terms vanish,
+and what remains is a constant dark rate, a field with a memory of tens of
+milliseconds, and a kick size that the encoder varies slowly in some
+checkpoints and not in others.
 
-Three further limits apply. The model of Section~\ref{sec:method} has
-been trained on one asset and one venue; BTC and SOL are covered only by
-the earlier configuration (Appendix~\ref{sec:experiments}). We score
-order-flow statistics, not price paths. The baselines were not retrained
-under the quadrature likelihood. The next steps are a sweep of the cap
-under the new training, a mark head that reads the channel state, and the
-remaining assets. Two results in the appendix bear on the same questions
-from another side. A moment-fitted linear ground reaches comparable
-dispersion on three assets with $\kappa\approx1$ on every checkpoint, at
-the cost of the ceiling (Appendix~\ref{sec:fano-gap}), and the fitted
-compensator of the earlier configuration supports wash-trading queries on
-Kraken order flow (Appendix~\ref{sec:appx-wash}).
+Further limits concern the experiment. It has no baseline. No other model
+has been trained on the book-rule events, so we cannot say how the
+likelihood or the roll-outs compare with those of a neural rate head, a
+Hawkes model, or a variant of this model without centering. Twelve epochs
+did not exhaust training in six of the nine runs. The data are one venue,
+three assets, and one week, with one validation day and one test day. We
+score order-flow statistics, not price paths, and the attribution of the
+slow component of the roll-outs to the encoder rests on a decomposition
+and not on an intervention.
+
+The next steps follow from the diagnosis. Sampled types must persist in
+direction as the recorded ones do. Dark rates that the encoder sets at
+each arrival are one way. They would let the type distribution and the
+quiet-period rate read the history and keep the compensator exact, with
+the dark rate of each gap in place of $\mu$. The drift part of the
+innovation, which we left out, is a second route. Longer training, and
+baselines and ablations on the same events, are needed in either case.
 \label{end:main}

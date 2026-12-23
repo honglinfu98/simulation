@@ -18,52 +18,58 @@ predict well. The continuous-time state-space model \sppp{}
 \citep{chang2025ctssm} reports state-of-the-art held-out likelihood on
 standard event-sequence benchmarks, but only under teacher forcing. Three
 obstacles separate such a model from a simulator. Its intensity has no
-closed-form bound, so roll-outs can drift hot and thinning has no exact
-dominating rate. Its likelihood is trained with an approximate
-compensator, and in our earlier implementation the intensity that scored
-an arrival was not the one that a sampler read just before it, so the
-function that was fitted was not the function that was sampled. And its
-rate reads a monotone summary of past activity, which can say that
-more recent events mean a higher rate but not that one-sided flow excites
-the market while balanced flow does not.
+closed-form bound, so thinning has no exact dominating rate. Its
+compensator is a numerical integral, so the function that is fitted is
+only approximately the function that is sampled. And nothing in it
+measures how many further events one event triggers, so the feedback of a
+roll-out on itself, which decides the closed-loop mean rate and the
+clustering, is left to the weights.
 
-\ssppp{} addresses the three in one decoder. Throughout, \emph{stable}
-means that the conditional intensity is globally bounded by an
-architectural constant, so finite-horizon event counts are stochastically
-dominated by homogeneous Poisson counts and roll-outs cannot explode. This
-implies neither stationarity, ergodicity, nor realism, which we assess
+\ssppp{} addresses the three by giving the rate the form of photon
+counting (Section~\ref{sec:photon}). In that theory a detector clicks at a
+rate proportional to the squared amplitude of the field in front of it,
+and a damped emitter loses energy exactly as fast as it produces clicks. A
+rate of this form has a closed-form compensator and never rises between
+events, and the logarithm of its normalization counts the events still to
+come, which yields a branching ratio. Throughout, \emph{stable} means that
+the conditional intensity is globally bounded by an architectural
+constant, so finite-horizon event counts are stochastically dominated by
+homogeneous Poisson counts and roll-outs cannot explode. This implies
+neither stationarity, ergodicity, nor realism, which we assess
 empirically. Our contributions:
 \begin{enumerate}\setlength\itemsep{1pt}
-\item \textbf{A bounded rate head with an interference channel}
-  (Section~\ref{subsec:model}). A softmin cap gives a closed-form ceiling
-  that holds for every state and every weight but one scale. Inside the
-  cap, arrivals deposit signed, learned amplitudes into a linear state and
-  the rate reads its square, so same-direction arrivals reinforce and
-  opposite ones cancel. The pairwise weights form a low-rank positive
-  semi-definite matrix, and centering by the mark head makes the pairwise
-  terms mean-zero under the model's own marks (Proposition~3). A soft-max
-  mark head changes neither the total rate nor the ceiling.
-\item \textbf{One function for the likelihood, the quadrature, and the
-  sampler} (Sections~\ref{subsec:training}--\ref{subsec:simcal}). Between
-  arrivals the state relaxes in closed form, the compensator of each gap is
-  integrated by Gauss--Legendre quadrature on that relaxation, and exact
-  thinning evaluates the same function. Training and validation carry the
-  state across windows.
-\item \textbf{Verified rate calibration}: a scalar root-find that stays
-  inside the model family, keeps the ceiling exact and the mark ratios
-  fixed, is bracketed by the rate bounds, and must pass a full-scale
-  roll-out.
-\item \textbf{Evidence with its limits} (Section~\ref{sec:results}). On
-  Coinbase ETH the model improves the likelihood over six baselines and
-  over our earlier configuration, and it brings closed-loop count
-  dispersion to within a factor of three of real order flow at every scale
-  we measure. Ablation arms show that these gains come from the cap and
-  the training, not yet from the channel, and that the looser cap makes
-  the mean rate hard to calibrate.
+\item \textbf{A photon-counting rate law for typed events}
+  (Sections~\ref{subsec:pc-model} and~\ref{subsec:pc-props}). A field of
+  decaying modes whose squared projections on per-type analysers are the
+  type rates, so one object gives the total rate and the marks. The
+  compensator of a gap is a difference of two logarithms, the rate has a
+  closed-form ceiling and floor and never rises inside a gap
+  (Proposition~1), and the mean rate is the dark rate divided by one minus
+  a branching ratio that can be read off any stream (Proposition~2).
+\item \textbf{Centered jumps in every mode}
+  (Sections~\ref{subsec:pc-jumps} and~\ref{sec:photon}). Each arrival
+  moves the field by the surprise in its type, with a gain that a
+  state-space encoder sets from the history. Under the model's own marks
+  the jumps add in energy and not in amplitude (Proposition~3), which
+  keeps self-excitation linear in the recent count. The rule is the
+  innovation form of measurement theory; Section~\ref{sec:photon} states
+  the correspondence with photon counting and where the model departs
+  from it.
+\item \textbf{A fully specified pipeline}
+  (Sections~\ref{subsec:event-construction}
+  and~\ref{subsec:pc-training}--\ref{subsec:pc-sim}). An event
+  construction whose events reproduce the order book, checked by replay on
+  every day that we use; a likelihood without quadrature; exact thinning
+  under a local bound; and a scalar calibration of the mean rate that
+  stays inside the model family and must pass a full-scale roll-out.
+\item \textbf{An evaluation that reports every checkpoint}
+  (Section~\ref{sec:results}). On Coinbase BTC, ETH, and SOL, all nine
+  checkpoints calibrate and obey the branching law. The timing and the
+  type distribution are not yet well calibrated, and the roll-outs
+  under-disperse at long windows. Diagnostics of the field show that its
+  slow modes fill on real histories and stay nearly empty on the model's
+  own samples.
 \end{enumerate}
-The appendix carries the work that preceded this model: a three-asset
-benchmark of an earlier configuration against six baselines
-(Appendix~\ref{sec:experiments}), a moment-fitted linear ground that
-closes the dispersion gap by another route (Appendix~\ref{sec:fano-gap}),
-and a wash-trading study built on the fitted compensator
-(Appendix~\ref{sec:appx-wash}).
+The paper reports this one model and this one experiment. It has no
+baseline on these events, and Section~\ref{sec:conclusion} lists what
+that leaves open.

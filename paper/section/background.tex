@@ -2,56 +2,51 @@
 \label{sec:background}
 
 \paragraph{Marked temporal point processes.}
-An MTPP models a sequence of events $\mathcal{H}_T=\{(t_i,e_i)\}_{i=1}^{N_T}$,
-each with a time $t_i$ and a type $e_i\in\mathcal{E}$, through per-type
-conditional intensities $\lambda_e(t\mid\mathcal{H}_t)$. The total intensity
-is $\lambda(t)=\sum_{e}\lambda_e(t)$, the mark distribution is
+An MTPP models a sequence of events
+$\mathcal{H}_T=\{(t_i,e_i)\}_{i=1}^{N(T)}$, each with a time $t_i$ and a
+type $e_i\in\mathcal{E}$, where $N(T)$ counts the events in $[0,T]$. The
+model is given by per-type conditional intensities
+$\lambda_e(t)=\lambda_e(t\mid\mathcal{H}_{t^-})$, the rates of the types
+given the history $\mathcal{H}_{t^-}$ strictly before $t$. The total
+intensity is $\lambda(t)=\sum_{e}\lambda_e(t)$, the mark distribution is
 $p(e\mid t)=\lambda_e(t)/\lambda(t)$, and the compensator is $\Lambda$. The
 log-likelihood is
 \[
 \log\mathcal{L}
 =\sum_i \Bigl[\log\lambda(t_i)+\log p(e_i\mid t_i)\Bigr]-\Lambda(T),
 \qquad
-\Lambda(t)=\int_0^t\!\lambda(u\mid\mathcal{H}_u)\,du .
+\Lambda(t)=\int_0^t\!\lambda(t')\,dt' .
 \]
-Ogata thinning \citep{lewis1979thinning,ogata1981lewis} needs a dominating
-rate $\bar\lambda\ge\lambda(t)$. The \sppp{} authors avoid thinning because
-its dominating-rate and sampling-boundary hyperparameters ``can exacerbate
-bias'' \citep{chang2025ctssm}. The exact ceiling of \ssppp{} removes that
+By the time-rescaling theorem, the compensators of the gaps of a correctly
+specified model, the \emph{rescaled gaps}
+$\Delta u_i=\Lambda(t_i)-\Lambda(t_{i-1})$, are independent
+unit-exponential variates, which gives a test of the timing that does not
+depend on the types. Ogata thinning
+\citep{lewis1979thinning,ogata1981lewis} samples a process with intensity
+$\lambda$ from proposals of a dominating rate $\lambda^*\ge\lambda(t)$.
+The \sppp{} authors avoid thinning because its dominating-rate and
+sampling-boundary hyperparameters ``can exacerbate bias''
+\citep{chang2025ctssm}. The rate of \ssppp{} never rises between events,
+so its current value is an exact local bound, which removes that
 objection.
 
 \paragraph{The \sppp{} backbone.}
 \sppp{} \citep{chang2025ctssm} stacks $L$ latent-linear-Hawkes/SSM layers.
 Each layer has a diagonal state, is discretized between events by a
-zero-order hold (ZOH), and applies LayerNorm \citep{ba2016layernorm} after
-the residual connection:
-\[
-x^{(\ell)}_{t'}=\bar A^{(\ell)} x^{(\ell)}_{t}
-+(\bar A^{(\ell)}\!-\!I)\tilde B^{(\ell)} h^{(\ell-1)}
-\bigl[+\tilde E^{(\ell)}\alpha\ \text{at an event}\bigr].
-\]
-The output is $h_t:=h^{(L)}(t)\in\mathbb{R}^{H}$. The published decoder
-reads $\lambda_e=\mathrm{softplus}(\beta_e a_e)/\beta_e$ with $a=Wh_t+b$, a
-learnable sharpness $\beta_e$, and unit asymptotic slope, so it has no
-explicit ceiling.
-
-Our benchmark variant, which we call \emph{factorized, uncapped}, is also
-free of a ceiling. It decodes a scalar total rate
-$\lambda=\mathrm{softplus}(w^{\!\top}h_t+b)$ from one half of $h_t$ and a
-soft-max mark head from the other. Its backbone is our reimplementation and
-keeps the published block structure (Appendix~\ref{appx:bg-backbone}). It
-differs from the published backbone in four choices. The diagonal states
-are real, with log-spaced timescale initialization, where the published
-model uses complex DPLR states. The skip connection is a learned
-projection, where the published model uses an identity residual with
-diagonal feedthrough. The dynamics gates are conditioned at the end of each
-interval rather than at its start. Between events, each layer holds its
-input from the layer below at the value it had at the last event.
-\ssppp{} keeps this backbone except for the fourth choice, where it reads
-the layer below at the query time. It replaces the heads, adds a small
-signed state to the rate head (Section~\ref{subsec:model}), and trains
-with carried state and a quadrature compensator
-(Section~\ref{subsec:training}).
+zero-order hold, receives an impulse at each event, and applies LayerNorm
+\citep{ba2016layernorm} after the residual connection. The published
+decoder reads a softplus rate per type from the output of the stack, with
+unit asymptotic slope and no explicit ceiling. \ssppp{} uses a
+reimplementation of the backbone with the published block structure and
+three changes: the diagonal states are real, with log-spaced time-scale
+initialization, where the published model uses complex states; the skip
+connection is a learned projection, where the published model uses an
+identity residual; and the gates of the dynamics are conditioned at the
+end of each interval rather than at its start. \ssppp{} evaluates the
+backbone only at the left limits of arrivals.
+Section~\ref{subsec:pc-backbone} gives the equations. \ssppp{} replaces the published decoder by a field of decaying
+modes, for which the backbone sets one quantity, the size of a jump
+(Section~\ref{subsec:pc-jumps}).
 
 \paragraph{Related work.}
 Neural MTPPs encode history with recurrent networks
@@ -64,9 +59,12 @@ both prediction and simulation. Parametric order-flow Hawkes models
 \citep{Hawkes1971,Hawkes2018HawkesReview,Jain2024LimitProcess,jain2024review}
 and their state-dependent extensions
 \citep{Morariu-Patrichi2022State-dependentModelling} come with exact
-stationarity certificates but limited expressiveness. \ssppp{} keeps the
-expressiveness of a neural encoder and restores non-explosiveness through a
-closed-form rate bound. Work at the level of returns
+stationarity certificates but limited expressiveness, and quadratic Hawkes
+processes add a term that is quadratic in past price changes
+\citep{blanc2017quadratic,fosset2022nonparametric}. \ssppp{} keeps a
+neural encoder, makes the rate itself a normalized quadratic form of a
+decaying state, and obtains from that form a closed-form compensator, a
+rate bound, and a branching ratio. Work at the level of returns
 \citep{huang2024ftsdiffusion,ang2026ctbench,soun2026stable} concerns
 bounded, stationary returns and has no intensity feedback. Event-level
 generators include GANs
@@ -82,5 +80,6 @@ on the KS and Wasserstein suites of LOB-Bench, whose authors report that
 errors accumulate over long roll-outs \citep{nagy2025lobbench};
 \citet{kumar2025f2sp} argue that calibration should be checked first and
 separately. We hold one likelihood-based model to both prediction and
-closed-loop realism, and, unlike these simulators, we verify its calibrated
-mean rate with a full-scale roll-out.
+closed-loop realism, and we verify its calibrated mean rate with a
+full-scale roll-out. Section~\ref{sec:photon} relates the rate law to the
+photon-counting literature.

@@ -1,0 +1,753 @@
+% Evaluation, written 2026-12-02 (Section 6 since the Notation section was
+% added on the same day, Section 5 before): the one experiment that the
+% paper reports,
+% the model of the Methods section (the code's centred mimic2) on Coinbase BTC, ETH
+% and SOL, 8-14 October 2026, book-rule events, 68 types
+% (cluster experiment mimic2_centred_7d, jobs 7879836-48, finished
+% 2026-11-30, TASKS_OK 9 of 9). The results of every earlier experiment were
+% dropped from the paper at the author's request, including the uncentred
+% ablation and the softmin reference of the previous draft.
+%
+% Sources (local copies under iclr_review/mimic2_centred_results/):
+%   centred/tasks/<coin>/mimic2-s<seed>/   genuine_*.json (prediction),
+%       sf_r1..3/stylized_facts_*.json (calibrated roll-outs, thinning
+%       statistics, stylized facts), field_trace.json (field diagnostics),
+%       train/config.json, stage_*.log (timings, GPU)
+%   centred/train_logs_summary.txt          per-epoch losses
+%   calibration_logs.txt                    calibration probes
+%   event_build_days.tsv                    event counts and replay check
+%   centred/analysis/*.txt                  terms of the Fano factor
+%       (eight checkpoints; BTC seed 2 finished after that analysis ran)
+% Every table row and figure of this section is printed or drawn by
+% scripts/pc_results.py (output: iclr_review/mimic2_centred_results/summary.txt).
+
+\section{Evaluation}
+\label{sec:results}
+
+We evaluate the model of Section~\ref{sec:method} on three assets. The
+evaluation has no baseline. No other model has been trained on these
+events, so every comparison is between the model and the real stream, or
+between the model on real histories and the model on its own samples. We
+ask how training behaves, how well the model predicts the test day,
+whether its mean rate can be calibrated, how its closed-loop statistics
+compare with real order flow, and what its field does.
+
+\subsection{Setup}
+\label{sec:exp-setup}
+\paragraph{Data.}
+\autoref{tab:pc-data} describes the three event sets. A day holds $2.5$
+to $7.3$ million arrivals for BTC, $1.9$ to $7.3$ million for ETH, and
+$1.0$ to $3.2$ million for SOL. The validation and test days are busier
+than the average training day. The arrival rate is $51$, $45$, and $22$
+per second on the training split and $62$, $55$, and $38$ on the test
+day. An arrival carries $1.06$ to $1.14$ events on average. Cancellations
+are half of the events, limit orders $36$ to $41\%$, and market orders
+below $0.1\%$. In BTC and ETH, $37\%$ of the events fall beyond the tenth
+level and $86\%$ of the cancellations within the top ten levels empty
+their level; in SOL the shares are $14\%$ and $44\%$.
+
+\begin{table}[!htb]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\caption{The event sets, 8--14 October 2026. Arrivals per split, arrival
+rate per split (per second), events per arrival, and the composition of
+the events over the week by class (\%), with the share of out-of-$K$
+types.}
+\label{tab:pc-data}
+\begin{tabular}{@{}lccccccccccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{arrivals} & \multicolumn{3}{c}{rate} & events / & \multicolumn{5}{c}{share of events (\%)}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){9-13}
+ & train & validation & test & train & val. & test & arrival & LO & CO & IS & MO & out-of-$K$\\
+\midrule
+BTC & $22{,}206{,}235$ & $5{,}609{,}800$ & $5{,}369{,}573$ & $51.4$ & $64.9$ & $62.1$ & $1.13$ & $41.3$ & $49.8$ & $8.9$ & $0.06$ & $36.8$\\
+ETH & $19{,}437{,}854$ & $4{,}829{,}569$ & $4{,}721{,}064$ & $45.0$ & $55.9$ & $54.6$ & $1.14$ & $39.8$ & $49.5$ & $10.6$ & $0.08$ & $37.6$\\
+SOL & $9{,}690{,}540$ & $3{,}051{,}672$ & $3{,}243{,}478$ & $22.4$ & $35.3$ & $37.5$ & $1.06$ & $36.0$ & $49.5$ & $14.4$ & $0.07$ & $14.1$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Runs and configuration.}
+We train the model with three seeds per asset, nine checkpoints in all,
+each on the data of its own asset. \autoref{tab:pc-config} lists the
+configuration, which is the same for the three assets apart from the
+starting values of \autoref{tab:pc-init}. Nothing was tuned on these data.
+The number of modes, the memories, the starting branching ratios, the
+window, the optimizer, and the number of epochs were set once.
+
+\begin{table}[!htb]
+\centering\small
+\caption{Configuration of every run.}
+\label{tab:pc-config}
+\begin{tabular}{@{}ll@{}}
+\toprule
+events & book rules, $K=10$, $|\mathcal{E}|=68$; one arrival per record\\
+split & by day: 8--12 October training, 13 October validation, 14 October test\\
+encoder & 2 layers, $H=64$, type embedding of size 64, real diagonal states\\
+field & $R=R_B=9$ modes; memories $10^{-6},10^{-5},\dots,10^{2}$\,s in each group\\
+starting values & $\nu_Z=0.1$, $\nu_B=0.3$, starting energy $0.1$ (\autoref{tab:pc-init})\\
+time & gaps rounded to $1\,\mu$s; field and compensator in double precision\\
+windows & 1024 arrivals per window, stride 1024, 64 lanes, carried state\\
+optimizer & AdamW, learning rate $2\times10^{-3}$, weight decay $10^{-6}$, clipping at $0.5$\\
+schedule & 12 epochs; rate halved after six epochs without validation improvement\\
+selection & lowest validation loss with carried state, evaluated after every epoch\\
+seeds & 1, 2, 3 per asset\\
+parameters & $56{,}675$\\
+prediction & streaming evaluator with carried state over the whole test day\\
+calibration & target from the validation day; bracket factor $1.25$; $5\%$ probe, $15\%$ verification\\
+roll-outs & 32 sequences, warm start of $16+q$ windows, burn-in $900$\,s, $600$\,s scored, 3 seeds\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Compute.}
+Each run uses one GPU, a GeForce GTX 1080 Ti, RTX 2080 Ti, or RTX 4070 Ti
+SUPER, a Quadro RTX 6000, or a Tesla V100, as the scheduler assigned them.
+Training with its per-epoch validation takes $2$ to $5.7$ hours, the
+prediction metrics on the test day $10$ to $22$ minutes, and the
+calibration with the three roll-outs and the field recording $1.1$ to
+$5.4$ hours.
+
+\subsection{Protocol and metrics}
+\label{sec:exp-protocol}
+\paragraph{Prediction.}
+A streaming evaluator scores every arrival of the test day with carried
+state, from one cold start at the beginning of the day. To use the GPU it
+cuts the day into 32 contiguous segments that it scores side by side, each
+from the state that a first pass over the day carries to the segment's
+first arrival, and it stops with an error if any arrival goes unscored. We
+report six quantities. The \emph{NLL} is \eqref{eq:pc-nll} per arrival, in
+nats, with its \emph{time part} and its \emph{mark part}; the compensator
+is the closed form of Proposition~1(i). The \emph{rescaled gaps}
+$\Delta u_i=\Lambda(t_i)-\Lambda(t_{i-1})$ are the compensators of the
+observed gaps (Section~\ref{sec:background}). Under a correctly
+specified model they are independent unit-exponential variates, so we
+report their KS distance from the unit exponential, their mean, and their
+variance, each of which is ideally $0$, $1$, and $1$. \emph{Type accuracy}
+is the top-1 accuracy of $p(\cdot\mid t_i^-)$ at the observed arrival
+time, and the \emph{perplexity} is the exponential of the mark part; a
+uniform guess over the 68 types has perplexity 68. The \emph{expected-time
+error} (MAE) is the mean absolute difference between the observed gap and
+the expected gap under the model, which we compute by quadrature of the
+survival function on 64 log-spaced points from $10^{-5}$ to $60$\,s with a
+tail term.
+
+\paragraph{Simulation.}
+Each checkpoint is calibrated once on the validation split
+(Section~\ref{subsec:pc-sim}) and then rolled out on the test split under
+three seeds, 32 sequences of 600\,s each after the burn-in, drawn in one
+batch from the same warm starts. A checkpoint thus contributes
+$57{,}600$\,s of simulated flow, between $2.0$ and $4.4$ million arrivals.
+The real statistics come from the first 4096 windows of the test day,
+which cover about 18 hours for BTC and the whole day for SOL.
+
+\paragraph{Count dispersion.}
+With $N_\Delta$ the number of arrivals in a window (a bucket) of length
+$\Delta$, the Fano factor is
+$F(\Delta)=\mathrm{Var}(N_\Delta)/\mathbb{E}[N_\Delta]$, for
+$\Delta\in\{1,2,5,10,20,50\}$\,s. It is one for a Poisson process, and for
+a linear Hawkes process with branching ratio $\nu$ it levels off at
+$1/(1-\nu)^2$ once the window exceeds the memory. We use two real
+references. The \emph{pooled} one takes 600\,s segments drawn by bootstrap
+from the first 4096 test windows and pools them into one variance. It
+includes the variation of the rate across the day, which sequences started
+from one stretch of history cannot show. It also counts events, of which a
+real arrival can carry several, where a simulated arrival carries one. The
+\emph{within-sequence} one counts arrivals on both sides. With $n_{q,t}$
+the number of arrivals of sequence $q$ in the bucket that starts at time
+$t$, it is the variance of $n_{q,t}$ over the buckets of a sequence,
+averaged over sequences and divided by the mean of $n_{q,t}$. It is
+computed in the same way for the
+roll-outs and for the first 2048 test windows cut into consecutive 600\,s
+pieces, and it asks only for the clustering inside a 600\,s stretch. We
+treat the within-sequence reference as the fair one and report the pooled
+one for completeness.
+
+\paragraph{Stylized facts of an order-flow proxy.}
+The model emits times and types only, so the remaining statistics run on a
+proxy that we apply in the same way to real and simulated streams. Events
+are bucketed at 1\,s. The \emph{activity} $a_t$ is the event count of the
+bucket that starts at time $t$, and the \emph{proxy return} $r_t$ is the
+signed count of the price-moving events of that bucket. A market order
+that consumes the ask and an
+inside-spread order that improves the bid by one tick ($\delta=1$) count
+$+1$, and their mirror images count $-1$. Each such event counts once
+whatever its size, and inside-spread orders that improve the quote by more
+than one tick are not counted. We report the mean absolute autocorrelation of
+$r_t$ and the mean autocorrelation of $|r_t|$ over lags 1 to 10, the
+exponent of a power-law fit to the decay of the autocorrelation of
+$|r_t|$, the mean correlation of $r_t$ with later $|r_t|$ over lags 1 to
+10 (leverage), the correlation of $a_t$ with $|r_t|$, the excess kurtosis
+of $r_t$ at 1\,s and after rescaling across the six windows, the Hill tail
+index, the skewness, and a timescale-asymmetry statistic. None of these
+are statistics of asset price returns.
+
+\paragraph{Field diagnostics.}
+The roll-outs record the field just before every scored arrival and its
+jump, and the same quantities are computed on the first 2048 test windows
+with the real gaps and types under teacher forcing. From them we report
+the branching ratio as the mean of $\Delta S_i$; the mean of
+$1/(1+\lVert\phi\rVert^2)$ at arrivals, which is one for an empty field
+and falls toward zero as the field saturates; the share of the released
+arrivals that each mode carries, which by Proposition~1(i) is its share of
+the energy lost in the gaps; and two checks of the centering. An arrival
+adds $J_{i,j}^2$ to the self term $D_{j,t}$ of mode $j$ and
+$2\,\phi_j(t_i^-)J_{i,j}$ to its cross term $I_{j,t}$ (Proposition~3), and
+both terms then decay at the rate $2\omega_j$, so the ratio of the two
+sums over arrivals is the ratio of the time averages of $I_{j,t}$ and
+$D_{j,t}$. We report this \emph{cross-to-self ratio} per mode and, with
+the sums taken over a group of modes, per group. The second check is the
+size of the mean jump relative to the root-mean-square jump,
+$\lVert\bar J\rVert/(\overline{\lVert J\rVert^2})^{1/2}$, where $\bar J$
+and $\overline{\lVert J\rVert^2}$ are the averages of $J_i$ and of
+$\lVert J_i\rVert^2$ over arrivals and the norms run over the modes of a
+group. Both are
+zero in expectation when the jumps are centered.
+
+\paragraph{Uncertainty.}
+With three seeds per asset, we report every checkpoint and, for the
+prediction metrics, the mean with a 95\% interval from the Student
+distribution, which at this
+sample size is indicative only. For the roll-outs we report ranges over
+checkpoints.
+
+\subsection{Training}
+\label{sec:exp-training}
+\autoref{tab:pc-train} follows the loss of each run. The training loss
+falls from $0.25$ to $0.96$ nats per arrival in the first epoch to
+$-0.49$ to $-0.88$ in the last. The validation loss is lower than the
+training loss of the same epoch in every run. This is expected, because
+the training loss is averaged over an epoch of changing parameters, and
+the validation day is busier than the training days, so its gaps are
+shorter and its time part lower. Two features of the table qualify the
+checkpoints. First, the best epoch is the last one in six of the nine
+runs and epoch 9 or 11 in the others, so 12 epochs did not exhaust
+training, and the reported checkpoints are under-trained by an amount that
+we have not measured. Second, the validation loss is not monotone. Every
+run has at least one epoch in which it rises, by $0.01$ to $0.27$ nats per
+arrival; in BTC seed 1 it reaches $-0.835$ at epoch 9 and returns to
+$-0.721$ at epoch 11. An epoch of training takes one to three minutes,
+and the validation pass, which runs the day in one lane, takes eight to
+23 minutes.
+
+\begin{table}[!htb]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.8pt}
+\caption{Training. Loss in nats per arrival: training loss of the first
+and the last epoch, validation loss of the first epoch, of the best epoch,
+and of the last epoch. Time per epoch for the training and the validation
+pass, and total time of the 12 epochs.}
+\label{tab:pc-train}
+\begin{tabular}{@{}lccccccccccc@{}}
+\toprule
+ & & \multicolumn{2}{c}{training loss} & \multicolumn{4}{c}{validation loss} & \multicolumn{3}{c}{time}\\
+\cmidrule(lr){3-4}\cmidrule(lr){5-8}\cmidrule(lr){9-11}
+ & seed & first & last & first & best & best epoch & last & train (min) & val. (min) & total (h)\\
+\midrule
+BTC & 1 & $0.276$ & $-0.715$ & $-0.312$ & $-0.835$ & 9 & $-0.732$ & $2.8$ & $18.1$ & $4.2$\\
+ & 2 & $0.278$ & $-0.790$ & $-0.203$ & $-0.905$ & 11 & $-0.816$ & $3.1$ & $22.7$ & $5.2$\\
+ & 3 & $0.261$ & $-0.876$ & $-0.353$ & $-0.959$ & 12 & $-0.959$ & $2.5$ & $17.2$ & $3.9$\\
+ETH & 1 & $0.398$ & $-0.648$ & $-0.170$ & $-0.697$ & 12 & $-0.697$ & $2.1$ & $13.4$ & $3.1$\\
+ & 2 & $0.254$ & $-0.614$ & $-0.213$ & $-0.650$ & 12 & $-0.650$ & $2.4$ & $19.4$ & $4.4$\\
+ & 3 & $0.360$ & $-0.724$ & $0.004$ & $-0.747$ & 12 & $-0.747$ & $2.2$ & $14.9$ & $3.4$\\
+SOL & 1 & $0.961$ & $-0.495$ & $0.164$ & $-0.665$ & 12 & $-0.665$ & $1.1$ & $8.9$ & $2.0$\\
+ & 2 & $0.863$ & $-0.489$ & $0.070$ & $-0.677$ & 11 & $-0.660$ & $0.9$ & $8.1$ & $1.8$\\
+ & 3 & $0.932$ & $-0.512$ & $0.147$ & $-0.669$ & 12 & $-0.669$ & $1.2$ & $9.1$ & $2.1$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The fit moved the parameters far from their starting values. The gain
+fell from $1269$, $1111$, and $554$ to between $377$ and $546$ (BTC),
+$404$ and $622$ (ETH), and $142$ and $170$ (SOL), and the dark rate
+$\varsigma\mu$ fell from $60\%$ of the training rate to between $11.2$ and
+$13.0$ arrivals per second for BTC, $10.2$ and $11.5$ for ETH, and $3.7$
+and $3.9$ for SOL, which is $16$ to $26\%$ of the training rate. On the
+test day the field accounts for $77$ to $90\%$ of the compensator and the
+dark rates for the rest.
+
+\subsection{Prediction}
+\label{sec:exp-prediction}
+\autoref{tab:pc-pred} gives the prediction metrics of the nine checkpoints
+on the test day. The NLL is $-0.98$, $-0.74$, and $-0.66$ nats per arrival
+on BTC, ETH, and SOL, and the spread over seeds is $0.12$ nats on BTC,
+$0.10$ on ETH, and $0.02$ on SOL. The two parts behave differently.
+
+\begin{table}[!htb]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Prediction on the test day, every checkpoint and the mean $\pm$
+95\% CI over the three seeds. NLL in nats per arrival with its time and
+mark parts; KS distance, mean, and variance of the rescaled gaps (ideal
+$0$, $1$, $1$); type accuracy; perplexity of the type distribution
+(uniform: 68); expected-time MAE in seconds.}
+\label{tab:pc-pred}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llccccccccc@{}}
+\toprule
+ & seed & NLL$\downarrow$ & time part$\downarrow$ & mark part$\downarrow$ & KS$\downarrow$ & mean $\Delta u$ & var $\Delta u$ & accuracy$\uparrow$ & perplexity$\downarrow$ & MAE (s)$\downarrow$\\
+\midrule
+BTC & 1 & $-0.911$ & $-4.297$ & $3.386$ & $0.138$ & $0.949$ & $2.55$ & $0.170$ & $29.6$ & $0.0233$\\
+ & 2 & $-0.980$ & $-4.350$ & $3.371$ & $0.112$ & $0.922$ & $1.94$ & $0.150$ & $29.1$ & $0.0242$\\
+ & 3 & $-1.034$ & $-4.381$ & $3.347$ & $0.077$ & $0.987$ & $2.00$ & $0.162$ & $28.4$ & $0.0224$\\
+ & mean & $-0.975\pm0.153$ & $-4.343\pm0.105$ & $3.368\pm0.049$ & $0.109\pm0.076$ & $0.953\pm0.081$ & $2.16\pm0.84$ & $0.161\pm0.025$ & $29.0\pm1.4$ & $0.0233\pm0.0022$\\
+\midrule
+ETH & 1 & $-0.734$ & $-4.355$ & $3.622$ & $0.111$ & $0.931$ & $1.87$ & $0.142$ & $37.4$ & $0.0266$\\
+ & 2 & $-0.689$ & $-4.316$ & $3.626$ & $0.116$ & $0.927$ & $2.12$ & $0.136$ & $37.6$ & $0.0268$\\
+ & 3 & $-0.784$ & $-4.352$ & $3.568$ & $0.117$ & $0.931$ & $1.85$ & $0.120$ & $35.4$ & $0.0274$\\
+ & mean & $-0.736\pm0.118$ & $-4.341\pm0.055$ & $3.605\pm0.081$ & $0.114\pm0.008$ & $0.930\pm0.006$ & $1.95\pm0.38$ & $0.133\pm0.028$ & $36.8\pm2.9$ & $0.0269\pm0.0011$\\
+\midrule
+SOL & 1 & $-0.645$ & $-3.984$ & $3.339$ & $0.085$ & $0.958$ & $1.69$ & $0.168$ & $28.2$ & $0.0499$\\
+ & 2 & $-0.668$ & $-3.980$ & $3.313$ & $0.121$ & $0.881$ & $1.53$ & $0.175$ & $27.5$ & $0.0539$\\
+ & 3 & $-0.654$ & $-3.965$ & $3.311$ & $0.097$ & $0.939$ & $1.84$ & $0.157$ & $27.4$ & $0.0519$\\
+ & mean & $-0.656\pm0.028$ & $-3.976\pm0.025$ & $3.321\pm0.039$ & $0.101\pm0.046$ & $0.926\pm0.100$ & $1.69\pm0.39$ & $0.167\pm0.023$ & $27.7\pm1.1$ & $0.0519\pm0.0049$\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{Timing.}
+The time part is $-4.34$ nats on BTC and ETH and $-3.98$ on SOL, whose
+gaps are longer. The rescaled gaps show that the timing is not yet
+calibrated. Their KS distance from the unit exponential is $0.08$ to
+$0.14$. Their mean is below one in every checkpoint, between $0.88$ and
+$0.99$, so the model assigns the observed gaps $1$ to $12\%$ less
+compensator than a calibrated model would, which means that its rate on
+real histories is too low on average. Their variance is $1.5$ to $2.5$
+where a unit exponential has one, so the error of the rate varies along
+the stream by more than its average. The expected-time
+error is $23$, $27$, and $52$\,ms on BTC, ETH, and SOL, against mean gaps
+of $16$, $18$, and $27$\,ms on the test day.
+
+\paragraph{Types.}
+The mark part is $3.3$ to $3.6$ nats, a perplexity of $27$ to $38$ where a
+uniform guess has 68, and the most likely type is the observed one for
+$12$ to $18\%$ of the arrivals. The type distribution is the weak part of
+the model, as Section~\ref{subsec:pc-cost} anticipates for a distribution
+that is read from 18 modes and a set of constant dark rates. We cannot say
+from this experiment how much of the mark part a richer type distribution
+would recover, because no other model has been scored on these events.
+
+\subsection{Rate calibration and the sampler}
+\label{sec:exp-calibration}
+\autoref{tab:pc-cal} and \autoref{fig:pc-cal} give the calibration of
+every checkpoint. All nine pass, with $\kappa$ between $1.13$ and $1.40$.
+
+\begin{table}[!htb]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.4pt}
+\caption{Rate calibration and sampler statistics of the nine checkpoints.
+Rates in arrivals per second; the validation targets
+$\bar\lambda_{\mathrm{tgt}}$ are $73.55$ (BTC), $64.17$ (ETH), and $35.33$
+(SOL). \emph{Calibration}: free-running
+validation rate at $\kappa=1$, number of probes, accepted multiplier, rate
+of the verifying roll-out and its distance from the target.
+\emph{Test roll-outs}, mean of three seeds: rate, branching ratio $\nu$,
+the rate $\kappa\varsigma\mu/(1-\nu)$ that Proposition~2 gives for it,
+share of thinning proposals accepted, proposals per arrival, largest rate
+reached, and the ratio of the arrival counts of the first and the second
+half of the scored span.}
+\label{tab:pc-cal}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llccccccccccccc@{}}
+\toprule
+ & & \multicolumn{5}{c}{calibration (validation split)} & \multicolumn{7}{c}{test roll-outs}\\
+\cmidrule(lr){3-7}\cmidrule(lr){8-14}
+ & seed & rate at $\kappa=1$ & probes & $\kappa$ & verification & miss (\%) & rate & $\nu$ & $\frac{\kappa\varsigma\mu}{1-\nu}$ & accepted (\%) & proposals & largest rate & halves\\
+\midrule
+BTC & 1 & $38.0$ & 5 & $1.150$ & $77.1$ & $4.9$ & $75.6$ & $0.802$ & $75.6$ & $33$ & $2.99$ & $1.4\times10^{5}$ & $0.94$\\
+ & 2 & $20.8$ & 13 & $1.248$ & $64.4$ & $12.5$ & $68.7$ & $0.783$ & $68.8$ & $43$ & $2.35$ & $2.5\times10^{5}$ & $1.16$\\
+ & 3 & $26.9$ & 6 & $1.134$ & $76.3$ & $3.7$ & $76.6$ & $0.834$ & $76.6$ & $38$ & $2.60$ & $4.2\times10^{5}$ & $1.01$\\
+ETH & 1 & $26.5$ & 9 & $1.190$ & $63.7$ & $0.8$ & $63.1$ & $0.794$ & $63.2$ & $34$ & $2.92$ & $6.0\times10^{5}$ & $1.00$\\
+ & 2 & $24.9$ & 4 & $1.182$ & $58.5$ & $8.8$ & $57.7$ & $0.764$ & $57.7$ & $36$ & $2.78$ & $7.5\times10^{5}$ & $1.08$\\
+ & 3 & $21.5$ & 9 & $1.224$ & $69.1$ & $7.7$ & $67.6$ & $0.816$ & $67.5$ & $38$ & $2.61$ & $5.8\times10^{5}$ & $1.01$\\
+SOL & 1 & $14.6$ & 5 & $1.322$ & $34.7$ & $1.8$ & $35.0$ & $0.859$ & $35.1$ & $43$ & $2.35$ & $5.1\times10^{5}$ & $1.00$\\
+ & 2 & $13.2$ & 4 & $1.397$ & $35.4$ & $0.2$ & $35.5$ & $0.847$ & $35.8$ & $43$ & $2.35$ & $3.2\times10^{6}$ & $0.99$\\
+ & 3 & $14.7$ & 6 & $1.285$ & $36.0$ & $1.9$ & $34.5$ & $0.862$ & $34.5$ & $41$ & $2.43$ & $1.7\times10^{6}$ & $0.98$\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_pc_cal}
+\caption{Calibration probes of the nine checkpoints: the free-running
+rate of a validation probe divided by the target, against the multiplier
+$\kappa$, on a logarithmic rate axis. Replicated probes at one $\kappa$ are
+averaged. Every search starts at $\kappa=1$, where the model runs at
+$28$ to $52\%$ of the target.}
+\label{fig:pc-cal}
+\end{figure}
+
+\paragraph{The model under-runs at $\kappa=1$.}
+On its own samples and without rescaling, every checkpoint runs well below
+the data, at $13$ to $38$ arrivals per second, which is $28$ to $52\%$ of
+the validation target. This agrees in sign with the mean rescaled gap
+below one in \autoref{tab:pc-pred}, but it is far larger than that error,
+so most of it arises in closed loop. By Proposition~2, the rates at
+$\kappa=1$ correspond to branching ratios of $0.43$ to $0.75$, against
+$0.69$ to $0.85$ for the same checkpoints on real history
+(\autoref{tab:pc-field}). Section~\ref{sec:exp-field} shows what real
+history adds, namely jumps that are not centered there.
+
+\paragraph{The search.}
+The searches take 4 to 13 probes. Three of them (BTC seed 2 and ETH seeds
+1 and 3) used the replicate confirmation of step~3 of the protocol, and
+none needed the fitted root of step~4 or a second search. Every probe
+ladder rises with $\kappa$ up to the
+noise of replicated probes (\autoref{fig:pc-cal}), and the verifying
+roll-outs land within $0.2$ to $12.5\%$ of the target. The response is
+steep, as Section~\ref{subsec:pc-sim} predicts. For BTC seed 1 the probe
+rate goes from $38$ to $144$ arrivals per second between $\kappa=1$ and
+$1.25$, a slope of $6$ in logarithms, where $1/(1-\nu)$ is $5$ at the
+branching ratio of its roll-outs. On the test split the calibrated
+roll-outs run at $68.7$ to $76.6$ arrivals per second for BTC, $57.7$ to
+$67.6$ for ETH, and $34.5$ to $35.5$ for SOL, against $64.2$, $56.0$, and
+$37.5$ in the real test segments. The roll-outs of BTC and ETH are faster
+than the test stream because their target is the validation rate, which
+is higher.
+
+\paragraph{The mean-rate law.}
+Proposition~2 holds in the roll-outs to the precision that we can measure.
+With the branching ratio read off the roll-outs as the mean of
+$\Delta S_i$, between $0.76$ and $0.86$, the law
+$\kappa\varsigma\mu/(1-\nu)$ gives the simulated rate of every checkpoint
+to within $0.8\%$. This checks the bookkeeping identity
+\eqref{eq:pc-balance} on finite roll-outs and the claim that the dark rate
+and the branching ratio determine the mean rate. It does not show that the
+roll-outs are stationary. The ratio of the arrival counts in the two
+halves of the scored span is between $0.94$ and $1.08$ for eight
+checkpoints and $1.16$ for BTC seed 2, which indicates that the rate of
+that checkpoint was still falling after the burn-in.
+
+\paragraph{The sampler.}
+Thinning under the local bound accepts $33$ to $43\%$ of its proposals,
+$2.3$ to $3.0$ proposals per arrival, and no gap needed more than 200
+proposals. The largest rate that a roll-out reached is $1.4\times10^{5}$
+to $3.2\times10^{6}$ arrivals per second, three to five orders of
+magnitude above the mean and a factor of $150$ to $9{,}000$ below the
+global ceiling $\kappa\varsigma\,(2\omega_{\max}+\mu)$ of the
+checkpoints, which is $3.8\times10^{8}$ to $1.5\times10^{9}$. Thinning
+under that ceiling would accept about one proposal in ten million.
+
+\subsection{Closed-loop dispersion of counts}
+\label{sec:exp-dispersion}
+\autoref{tab:pc-fano} and \autoref{fig:pc-fano} compare the Fano factor
+of the roll-outs with the two real references.
+
+\begin{table}[!htb]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.3pt}
+\caption{Fano factor of arrival counts. Real stream: within-sequence and
+pooled reference. Model: within-sequence value of each checkpoint with,
+in parentheses, its ratio to the real within-sequence value (ideal 1); the
+ratio of the pooled value to the real pooled value at 1 and 50\,s; and the
+Fano factor at 50\,s of a linear Hawkes process with the checkpoint's
+simulated branching ratio and its split of the released arrivals over the
+memories.}
+\label{tab:pc-fano}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llcccccccc@{}}
+\toprule
+ & & \multicolumn{6}{c}{window $\Delta$} & pooled ratio & Hawkes\\
+\cmidrule(lr){3-8}
+ & & 1\,s & 2\,s & 5\,s & 10\,s & 20\,s & 50\,s & at 1, 50\,s & at 50\,s\\
+\midrule
+BTC & real, within & $61$ & $83$ & $120$ & $159$ & $210$ & $333$ & -- & -- \\
+ & real, pooled & $72$ & $107$ & $183$ & $287$ & $469$ & $960$ & -- & -- \\
+ & model, seed 1 & $28$ ($0.47$) & $34$ ($0.40$) & $41$ ($0.34$) & $45$ ($0.28$) & $46$ ($0.22$) & $42$ ($0.12$) & $0.39$, $0.05$ & $25$ \\
+ & model, seed 2 & $29$ ($0.48$) & $38$ ($0.46$) & $56$ ($0.47$) & $76$ ($0.47$) & $102$ ($0.48$) & $165$ ($0.50$) & $0.42$, $0.23$ & $21$ \\
+ & model, seed 3 & $55$ ($0.90$) & $69$ ($0.82$) & $97$ ($0.81$) & $120$ ($0.75$) & $146$ ($0.69$) & $199$ ($0.60$) & $0.78$, $0.27$ & $36$ \\
+\midrule
+ETH & real, within & $44$ & $60$ & $94$ & $135$ & $196$ & $329$ & -- & -- \\
+ & real, pooled & $66$ & $101$ & $189$ & $312$ & $535$ & $1128$ & -- & -- \\
+ & model, seed 1 & $44$ ($1.01$) & $52$ ($0.87$) & $65$ ($0.70$) & $77$ ($0.57$) & $88$ ($0.45$) & $109$ ($0.33$) & $0.67$, $0.10$ & $23$ \\
+ & model, seed 2 & $41$ ($0.93$) & $52$ ($0.85$) & $73$ ($0.78$) & $94$ ($0.69$) & $119$ ($0.60$) & $154$ ($0.47$) & $0.63$, $0.15$ & $18$ \\
+ & model, seed 3 & $42$ ($0.98$) & $56$ ($0.93$) & $86$ ($0.91$) & $116$ ($0.86$) & $155$ ($0.79$) & $212$ ($0.64$) & $0.66$, $0.20$ & $29$ \\
+\midrule
+SOL & real, within & $32$ & $40$ & $55$ & $74$ & $103$ & $171$ & -- & -- \\
+ & real, pooled & $45$ & $64$ & $111$ & $184$ & $319$ & $697$ & -- & -- \\
+ & model, seed 1 & $30$ ($0.94$) & $33$ ($0.83$) & $38$ ($0.69$) & $43$ ($0.58$) & $49$ ($0.48$) & $53$ ($0.31$) & $0.68$, $0.08$ & $50$ \\
+ & model, seed 2 & $27$ ($0.83$) & $28$ ($0.71$) & $31$ ($0.57$) & $33$ ($0.45$) & $34$ ($0.33$) & $35$ ($0.21$) & $0.59$, $0.05$ & $42$ \\
+ & model, seed 3 & $39$ ($1.22$) & $44$ ($1.10$) & $49$ ($0.90$) & $54$ ($0.74$) & $61$ ($0.59$) & $62$ ($0.37$) & $0.88$, $0.09$ & $52$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_pc_fano}
+\caption{Fano factor of arrival counts against the window. Real stream:
+within-sequence reference (solid) and pooled reference (dashed). Model:
+within-sequence value of each of the three checkpoints. Dotted: a linear
+Hawkes process with the simulated branching ratio and memory split of the
+checkpoints (mean of the three).}
+\label{fig:pc-fano}
+\end{figure}
+
+\paragraph{Short windows.}
+At 1\,s the roll-outs reproduce the clustering inside a stretch on ETH and
+SOL. The ratio to the real within-sequence value is $0.93$ to $1.01$ on
+ETH and $0.83$ to $1.22$ on SOL. On BTC it is $0.47$, $0.48$, and $0.90$.
+Against the pooled reference the ratios at 1\,s are $0.39$ to $0.88$.
+
+\paragraph{Long windows.}
+The real Fano factor grows by a factor of five to eight from 1 to 50\,s
+within a sequence, and the simulated one grows less in every checkpoint.
+At 50\,s the ratio to the within-sequence reference is $0.12$ to $0.60$
+on BTC, $0.33$ to $0.64$ on ETH, and $0.21$ to $0.37$ on SOL, and the
+ratio to the pooled reference is $0.05$ to $0.27$. The checkpoints fall
+into two groups. In BTC seed 1 and the three SOL checkpoints the Fano
+factor grows by less than a factor of two from 1 to 50\,s, to $42$ and to
+$35$ to $62$, which is $0.8$ to $1.7$ times the value of a linear Hawkes
+process with the same branching ratio and memories. In BTC seeds 2 and 3 and the three
+ETH checkpoints it keeps growing with the window and reaches $4.7$ to
+$8.7$ times the linear Hawkes value at 50\,s. The simulated process is
+thus a Hawkes-like process with a short memory in four checkpoints and
+has an additional slow component in five.
+
+\paragraph{Where the slow component comes from.}
+The identity \eqref{eq:pc-balance} separates the sources. Over a window
+$(t,t+\Delta]$ with $N_\Delta$ arrivals,
+\[
+(1-\nu)\,N_\Delta=\kappa\varsigma\mu\,\Delta+Q_\Delta
+-(S_{t+\Delta}-S_t)+M_\Delta ,
+\]
+where $Q_\Delta=\sum_i(\Delta S_i-\nu)$ sums, over the arrivals of the
+window, the stored arrivals that each adds in excess of the mean,
+$S_{t+\Delta}-S_t$ is the change of the stored arrivals over the window,
+and $M_\Delta$ is $N_\Delta$ minus the integral of the rate over the
+window. The Fano factor is therefore the sum of the variances and
+covariances of $Q_\Delta$, $S_{t+\Delta}-S_t$, and $M_\Delta$, each
+divided by $\mathbb{E}[N_\Delta]$, over $(1-\nu)^2$. For a process in
+which every arrival adds exactly $\nu$, the term of $Q_\Delta$ vanishes.
+We computed the terms for
+the eight checkpoints whose roll-outs had finished when the analysis ran.
+The variance term of $M_\Delta$ is $0.92$ to $1.07$ at every window from
+1 to 100\,s, as counting noise requires. The variance term of $Q_\Delta$
+is $0.9$ to $2.0$ at 1\,s. At 50\,s it is $0.9$ to $1.5$ in BTC seed 1 and the SOL
+checkpoints, and $3.5$ to $6.9$ in BTC seed 3 and the ETH checkpoints.
+The slow component is therefore a slow variation of the number of arrivals
+that an arrival triggers. The kick size, which the encoder sets from the
+history by \eqref{eq:pc-kick}, is the one quantity in the model that can
+produce it. The encoder has time scales of up to a minute, and the field,
+as Section~\ref{sec:exp-field} shows, has almost no slow content in the
+roll-outs. We have not tested this attribution by an intervention.
+
+\paragraph{Counts per second.}
+\autoref{tab:pc-counts} compares the distribution of the count of a
+second. The real distribution is more skewed than the simulated one. The
+real median is $0.58$ to $0.65$ of the mean and the simulated median
+$0.72$ to $0.86$; the real 99th percentile is $4.8$ to $5.4$ times the
+mean and the simulated one $3.2$ to $5.3$ times. The largest difference is
+at the quiet end. Seconds with fewer than a tenth of the mean count are
+$4.8\%$ of the real seconds for BTC, $6.8\%$ for ETH, and $14.1\%$ for
+SOL, and $0.02$ to $0.07\%$ of the simulated seconds for BTC and ETH and
+$1.8$ to $3.2\%$ for SOL. The constant dark rate explains this. It is $17$
+to $24\%$ of the simulated rate in BTC and ETH, so a simulated second
+rarely falls below a tenth of the mean, whereas the real market has pauses
+(Section~\ref{subsec:pc-cost}). At the busy end the busiest $1\%$ of
+seconds hold $5.7$ to $7.1\%$ of the real arrivals and $4.1$ to $7.5\%$ of
+the simulated ones, and the largest count of a second, relative to the
+mean, is higher in the roll-outs than in the real stream for seven of the
+nine checkpoints.
+
+\begin{table}[!htb]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Arrivals per second: mean, quantiles in units of the mean, the
+share of seconds with fewer than a tenth of the mean count, and the share
+of arrivals in the busiest $1\%$ and $5\%$ of seconds. Real: first 2048
+test windows. Model: the 96 scored sequences of each checkpoint.}
+\label{tab:pc-counts}
+\begin{tabular}{@{}llccccccccc@{}}
+\toprule
+ & & & \multicolumn{5}{c}{quantile / mean} & quiet & \multicolumn{2}{c}{arrivals in busiest (\%)}\\
+\cmidrule(lr){4-8}\cmidrule(lr){10-11}
+ & & mean & 5\% & 50\% & 95\% & 99\% & max & seconds (\%) & 1\% & 5\%\\
+\midrule
+BTC & real & $52.7$ & $0.11$ & $0.65$ & $3.11$ & $5.37$ & $16.0$ & $4.8$ & $7.1$ & $22.8$\\
+ & seed 1 & $75.6$ & $0.34$ & $0.86$ & $2.13$ & $3.17$ & $14.2$ & $0.03$ & $4.1$ & $14.1$\\
+ & seed 2 & $68.7$ & $0.35$ & $0.84$ & $2.18$ & $3.55$ & $11.4$ & $0.02$ & $4.7$ & $15.3$\\
+ & seed 3 & $76.6$ & $0.31$ & $0.81$ & $2.22$ & $3.89$ & $33.5$ & $0.04$ & $6.3$ & $17.4$\\
+\midrule
+ETH & real & $44.6$ & $0.07$ & $0.63$ & $3.23$ & $5.31$ & $15.7$ & $6.8$ & $6.6$ & $22.7$\\
+ & seed 1 & $63.1$ & $0.30$ & $0.79$ & $2.31$ & $4.03$ & $29.9$ & $0.05$ & $6.0$ & $17.5$\\
+ & seed 2 & $57.7$ & $0.29$ & $0.76$ & $2.44$ & $4.21$ & $21.8$ & $0.04$ & $6.0$ & $18.1$\\
+ & seed 3 & $67.6$ & $0.30$ & $0.80$ & $2.37$ & $3.83$ & $20.9$ & $0.07$ & $5.6$ & $17.0$\\
+\midrule
+SOL & real & $37.7$ & $0.00$ & $0.58$ & $3.29$ & $4.82$ & $10.0$ & $14.1$ & $5.7$ & $21.2$\\
+ & seed 1 & $35.0$ & $0.17$ & $0.77$ & $2.57$ & $4.40$ & $25.0$ & $2.55$ & $6.4$ & $19.2$\\
+ & seed 2 & $35.5$ & $0.20$ & $0.79$ & $2.45$ & $4.34$ & $20.0$ & $1.77$ & $6.0$ & $18.3$\\
+ & seed 3 & $34.5$ & $0.14$ & $0.72$ & $2.78$ & $5.30$ & $27.4$ & $3.19$ & $7.5$ & $22.0$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Stylized facts of the order-flow proxy}
+\label{sec:exp-sf}
+\autoref{tab:pc-sf} compares the statistics of the proxy return. The
+roll-outs miss its persistence and reproduce its relation to activity and
+its heavy tails.
+
+\begin{table}[!htb]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\caption{Statistics of the order-flow proxy at 1\,s: real test segments,
+the mean over the three checkpoints (each averaged over its three
+roll-out seeds), and the range over checkpoints. $r$ is the proxy return
+$r_t$ and $a$ the activity $a_t$ of Section~\ref{sec:exp-protocol}; ACF is
+the autocorrelation function.}
+\label{tab:pc-sf}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{BTC} & \multicolumn{3}{c}{ETH} & \multicolumn{3}{c}{SOL}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+statistic & real & model & range & real & model & range & real & model & range\\
+\midrule
+ACF of $r$, lag 1 & $0.433$ & $0.015$ & $[-0.000,\,0.032]$ & $0.519$ & $0.004$ & $[-0.003,\,0.017]$ & $0.200$ & $0.007$ & $[0.004,\,0.010]$\\
+mean $|$ACF of $r|$, lags 1--10 & $0.221$ & $0.006$ & $[0.004,\,0.009]$ & $0.282$ & $0.006$ & $[0.006,\,0.007]$ & $0.129$ & $0.006$ & $[0.005,\,0.007]$\\
+mean ACF of $|r|$, lags 1--10 & $0.193$ & $0.015$ & $[0.009,\,0.020]$ & $0.238$ & $0.024$ & $[0.015,\,0.032]$ & $0.099$ & $0.004$ & $[0.001,\,0.005]$\\
+leverage, lags 1--10 & $0.026$ & $0.001$ & $[-0.000,\,0.002]$ & $0.121$ & $0.002$ & $[-0.004,\,0.005]$ & $0.017$ & $0.001$ & $[-0.001,\,0.003]$\\
+decay exponent, ACF of $|r|$ & $0.43$ & $0.35$ & $[0.26,\,0.40]$ & $0.52$ & $0.62$ & $[0.41,\,0.76]$ & $0.16$ & $0.25$ & $[0.19,\,0.30]$\\
+correlation of $a$ with $|r|$ & $0.62$ & $0.47$ & $[0.43,\,0.51]$ & $0.45$ & $0.59$ & $[0.52,\,0.66]$ & $0.51$ & $0.46$ & $[0.44,\,0.48]$\\
+excess kurtosis of $r$ & $107$ & $93$ & $[19,\,200]$ & $13$ & $89$ & $[40,\,172]$ & $15$ & $23$ & $[12,\,35]$\\
+rescaled kurtosis & $231$ & $88$ & $[43,\,129]$ & $105$ & $120$ & $[41,\,253]$ & $250$ & $30$ & $[19,\,42]$\\
+Hill tail index & $1.69$ & $3.34$ & $[2.09,\,4.00]$ & $6.22$ & $2.73$ & $[2.35,\,3.39]$ & $3.45$ & $2.79$ & $[2.15,\,3.76]$\\
+skewness of $r$ & $3.39$ & $2.16$ & $[0.85,\,3.30]$ & $0.92$ & $2.43$ & $[-1.60,\,6.99]$ & $0.09$ & $0.38$ & $[-1.09,\,2.72]$\\
+timescale asymmetry & $-0.011$ & $0.000$ & $[-0.014,\,0.017]$ & $-0.004$ & $0.009$ & $[0.003,\,0.021]$ & $0.000$ & $0.006$ & $[-0.001,\,0.012]$\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{What the roll-outs miss.}
+The real proxy return is persistent. Its autocorrelation at a lag of one
+second is $0.43$, $0.52$, and $0.20$ on BTC, ETH, and SOL, and the
+roll-outs have $0.00$ to $0.03$. The autocorrelation of its absolute
+value over lags 1 to 10 is $0.19$, $0.24$, and $0.10$ in the real stream
+and $0.001$ to $0.03$ in the roll-outs, and the leverage statistic is
+$0.02$ to $0.12$ against at most $0.005$. The signed flow of the roll-outs
+is close to white at the scale of a second, which is the same deficit as
+the missing growth of the Fano factor, seen in the direction of the flow
+instead of its amount.
+
+\paragraph{What they reproduce.}
+The correlation of the activity with the absolute proxy return is $0.45$
+to $0.62$ in the real stream and $0.43$ to $0.66$ in the roll-outs, and
+the tails are heavy in both. The excess kurtosis of the real proxy return
+is $107$, $13$, and $15$, and that of the roll-outs $12$ to $200$, with a
+spread over checkpoints that is as large as the difference between the
+assets. The Hill index, the skewness, and the rescaled kurtosis vary over
+checkpoints by as much as they differ from the real values, so we draw no
+conclusion from them.
+
+\subsection{What the field does}
+\label{sec:exp-field}
+\autoref{tab:pc-field} gives the field diagnostics of every checkpoint on
+real history and in its own roll-outs, and \autoref{fig:pc-modes} shows
+which modes release the arrivals.
+
+\begin{table}[!htb]
+\centering\footnotesize
+\setlength{\tabcolsep}{2.8pt}
+\caption{Field diagnostics on the real test stream under teacher forcing
+(first 2048 windows) and in the roll-outs. Branching ratio $\nu$; mean of
+$1/(1+\lVert\phi\rVert^2)$ at arrivals; for the channel and the background
+modes, the mean jump over its root-mean-square size (m/r) and the
+cross-to-self ratio (c/s), both zero in expectation for centered jumps;
+share of the released arrivals carried by the two 10\,ms modes and by the
+six modes with memories of 1\,s or more (\%).}
+\label{tab:pc-field}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llcccccccccccccccc@{}}
+\toprule
+ & & \multicolumn{8}{c}{real history (teacher forcing)} & \multicolumn{8}{c}{model's own roll-outs}\\
+\cmidrule(lr){3-10}\cmidrule(lr){11-18}
+ & & & & \multicolumn{2}{c}{channel} & \multicolumn{2}{c}{background} & \multicolumn{2}{c}{released by} & & & \multicolumn{2}{c}{channel} & \multicolumn{2}{c}{background} & \multicolumn{2}{c}{released by}\\
+\cmidrule(lr){5-6}\cmidrule(lr){7-8}\cmidrule(lr){9-10}\cmidrule(lr){13-14}\cmidrule(lr){15-16}\cmidrule(lr){17-18}
+ & seed & $\nu$ & $\frac{1}{1+\lVert\phi\rVert^2}$ & m/r & c/s & m/r & c/s & 10\,ms & $\ge$1\,s & $\nu$ & $\frac{1}{1+\lVert\phi\rVert^2}$ & m/r & c/s & m/r & c/s & 10\,ms & $\ge$1\,s\\
+\midrule
+BTC & 1 & $0.750$ & $0.935$ & $0.088$ & $+0.396$ & $0.105$ & $+0.307$ & $50$ & $6.7$ & $0.802$ & $0.981$ & $0.001$ & $+0.002$ & $0.000$ & $+0.002$ & $60$ & $1.6$\\
+ & 2 & $0.714$ & $0.958$ & $0.055$ & $+0.308$ & $0.070$ & $+0.128$ & $70$ & $4.4$ & $0.783$ & $0.984$ & $0.000$ & $+0.000$ & $0.000$ & $-0.000$ & $66$ & $0.8$\\
+ & 3 & $0.803$ & $0.951$ & $0.039$ & $+0.397$ & $0.051$ & $+0.046$ & $69$ & $2.8$ & $0.834$ & $0.976$ & $0.000$ & $+0.004$ & $0.000$ & $-0.003$ & $75$ & $0.6$\\
+ETH & 1 & $0.697$ & $0.971$ & $0.048$ & $+0.023$ & $0.080$ & $+0.035$ & $69$ & $5.0$ & $0.794$ & $0.986$ & $0.000$ & $-0.002$ & $0.001$ & $-0.000$ & $71$ & $2.2$\\
+ & 2 & $0.691$ & $0.958$ & $0.024$ & $+0.122$ & $0.064$ & $+0.057$ & $58$ & $3.5$ & $0.764$ & $0.984$ & $0.000$ & $-0.003$ & $0.000$ & $-0.002$ & $58$ & $1.2$\\
+ & 3 & $0.719$ & $0.971$ & $0.033$ & $+0.156$ & $0.046$ & $-0.010$ & $80$ & $1.3$ & $0.815$ & $0.986$ & $0.000$ & $-0.000$ & $0.000$ & $-0.001$ & $85$ & $0.3$\\
+SOL & 1 & $0.849$ & $0.894$ & $0.017$ & $+0.588$ & $0.033$ & $+0.046$ & $83$ & $5.2$ & $0.859$ & $0.956$ & $0.001$ & $-0.003$ & $0.000$ & $-0.001$ & $91$ & $2.9$\\
+ & 2 & $0.765$ & $0.896$ & $0.042$ & $+0.775$ & $0.019$ & $+0.187$ & $79$ & $10.2$ & $0.847$ & $0.957$ & $0.001$ & $+0.002$ & $0.001$ & $+0.004$ & $91$ & $2.4$\\
+ & 3 & $0.836$ & $0.893$ & $0.018$ & $+1.378$ & $0.020$ & $+0.080$ & $81$ & $4.3$ & $0.862$ & $0.950$ & $0.001$ & $+0.004$ & $0.001$ & $-0.008$ & $91$ & $1.7$\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_pc_modes}
+\caption{Share of the released arrivals by the memory of the mode, channel
+and background modes of one memory added, mean of the three checkpoints of
+an asset, on a logarithmic axis. Gray: real test history under teacher
+forcing. Blue: the model's own roll-outs.}
+\label{fig:pc-modes}
+\end{figure}
+
+\paragraph{The field works in its linear regime.}
+The mean of $1/(1+\lVert\phi\rVert^2)$ at arrivals is $0.89$ to $0.97$ on
+real history and $0.95$ to $0.99$ in the roll-outs, so the energy of the
+field is small against one and the rate is close to linear in it
+(\autoref{fig:pc-method}a). The branching ratio is $0.69$ to $0.85$ on the
+real test stream and $0.76$ to $0.86$ in the calibrated roll-outs, where
+$\kappa$ raises it. The channel modes receive $6$ to $44\%$ of the energy
+that the jumps add on real history and the background modes the rest, so
+the jumps whose size the encoder sets carry most of the excitation.
+
+\paragraph{The centering holds on the model's own samples and not on real
+data.}
+In the roll-outs the mean jump of either group of modes is at most
+$0.001$ of its root-mean-square size, and the cross-to-self ratio of
+either group is within $\pm0.009$ of zero in every checkpoint, as
+Proposition~3 requires; per mode it is within $\pm0.13$. On the real test
+stream the jumps keep a common component, as the first limit of
+Section~\ref{subsec:pc-cost} says. Their mean is $0.02$ to $0.11$ of their
+root-mean-square size, and the cross-to-self ratio is $0.02$ to $1.38$
+for the channel and $-0.01$ to $0.31$ for the background.
+
+\paragraph{Fast modes carry the arrivals; slow modes fill only on real
+history.}
+The two modes with a memory of 10\,ms release $50$ to $83\%$ of the
+arrivals on real history and $58$ to $91\%$ in the roll-outs, and the
+modes with memories of 0.1\,s or less together release $90$ to $99\%$ and
+$97$ to $99.7\%$. The slow modes differ between the two streams
+(\autoref{fig:pc-modes}). The six modes with memories of 1\,s or more
+release $1.3$ to $10.2\%$ of the arrivals on real history and $0.3$ to
+$2.9\%$ in the roll-outs, which is $1.8$ to $5.7$ times less in the same
+checkpoint. The cross terms are the reason. On the real stream the
+cross-to-self ratio of the 10\,s and 100\,s modes is $1.6$ to $39$ in
+every checkpoint and group, so most of their energy comes from products of
+jumps of different arrivals, that is, from the persistence in real order
+flow that the type distribution fails to predict. In the roll-outs the
+same ratio is within $\pm0.13$, and the slow modes receive only their
+self terms. What gives the field a slow memory on real data is therefore
+absent, by Proposition~3, when the types are drawn from the model.
+
+\subsection{Summary of the evidence}
+\label{sec:exp-summary}
+Four properties that the form promises hold on trained models. The
+likelihood is trained and evaluated without numerical integration, exact
+thinning under the local bound costs $2.3$ to $3.0$ proposals per arrival,
+all nine checkpoints pass verified calibration with a monotone response,
+and the simulated mean rate follows $\kappa\varsigma\mu/(1-\nu)$ to within
+$0.8\%$. The centering holds on the model's own samples to within
+$0.001$ in the mean jump.
+
+Five findings limit the model in its present form. Twelve epochs do not
+exhaust training. The timing is not calibrated one step ahead, with
+rescaled gaps that have a mean of $0.88$ to $0.99$ and a variance of
+$1.5$ to $2.5$. The type distribution has a perplexity of $27$ to $38$.
+Without rescaling the model runs at $28$ to $52\%$ of the data rate on its
+own samples. And the roll-outs reproduce the clustering of arrivals at
+1\,s on two assets but too little of it at 50\,s, almost none of the
+persistence of the signed flow, and too few quiet seconds. The diagnostics
+identify one cause for the last finding. On its own samples the model has
+a constant dark rate, a field whose slow modes stay nearly empty, and
+types that carry no persistence, so that the only slow memory left is the
+kick size set by the encoder.

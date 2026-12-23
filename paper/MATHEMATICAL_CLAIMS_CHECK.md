@@ -168,3 +168,120 @@ ratios are near zero (ETH full seed 1 roll-outs: 0.05, 0.23, 0.13 and 0.02,
 at epoch 12 they are 0.66–1.06, 3.7–5.6 and 13–24 (three seeds), so the
 proposition does not transfer to real data for the slow channels. Methods and
 remark (ii) after the proposition say so.
+
+## Addendum, 2026-11-29: photon-counting variant (Appendix E)
+
+Appendix E specifies a variant of the rate that has not been trained. Its two
+propositions are identities of the specified model. Design record:
+`physics_spec/photon_counting_model.md`.
+
+## 11. Exact compensator, ceiling and monotone rate (Proposition 4, Appendix E)
+**Claim.** For φ_j(t_i+u) = φ_j(t_i⁺)e^{−ω_j u} and λ = κς[Σ_j 2ω_j φ_j²/(1+‖φ‖²) + μ]:
+(i) ∫ over a gap of λ = κς[log((1+‖φ(t_i⁺)‖²)/(1+‖φ(t_{i+1}⁻)‖²)) + μΔ];
+(ii) λ < κς(2ω_max + μ); (iii) λ is non-increasing inside a gap.
+**Assumptions.** U has orthonormal columns, so Σ_e χ_eχ_eᵀ = diag(2ω) and the
+type rates sum to the stated total; fixed decay rates; nothing jumps inside a
+gap.
+**Proof.** d‖φ‖²/du = −Σ_j 2ω_j φ_j², so the field part of λ is
+−κς d/du log(1+‖φ‖²). (ii) from Σ_j 2ω_j φ_j² ≤ 2ω_max‖φ‖² < 2ω_max(1+‖φ‖²).
+(iii) from d/du [S₁/(1+S₀)] = (S₁² − S₂(1+S₀))/(1+S₀)² and S₁² ≤ S₂S₀
+(Cauchy–Schwarz), with S_k = Σ_j (2ω_j)^k φ_j(t_i⁺)² e^{−2ω_j u}.
+**Establishes.** A likelihood without quadrature; an exact global ceiling;
+exact thinning under the rate just after the last arrival; sampling by
+inversion.
+**Does not establish.** Stationarity or realism. The ceiling depends on ς, on
+the learned dark rates and on the fastest memory, so it is not a fixed setting
+as z_max is.
+**Numerical status.** `physics_spec/photon_model_check.py` (toy instance, 12
+types, 6 coordinates): type rates sum to the total to 8e-16 relative; (i)
+against a trapezoid rule over 200 random gaps to 1.5e-9 relative; (iii) held
+in all 200 gaps.
+
+## 12. Mean rate (Proposition 5, Appendix E)
+**Claim.** With S_t = κς log(1+‖φ_t‖²) and ν the mean jump of S per arrival,
+a stationary process with E[S_t] < ∞ has ν < 1 and E[λ] = κςμ/(1−ν).
+**Assumptions.** Stationarity (assumed, not shown); E[S_t] finite; ν defined
+as E[Σ_{t_i≤T} ΔS_i]/E[N(T)]; E[N(T)] = T·E[λ].
+**Proof.** S falls at rate λ − κςμ between arrivals (item 11), so
+S_T − S_0 = −∫₀ᵀ(λ − κςμ)dt + Σ ΔS_i; take expectations.
+**Establishes.** A relation between the mean rate, the dark rate and ν, of the
+Hawkes form μ/(1−n).
+**Does not establish.** That a stationary regime exists, or any value of ν for
+a trained model. The remark that a centered jump adds κς·E‖J‖² to S holds only
+while ‖φ‖² ≪ 1 and under the model's own marks.
+**Numerical status.** Same script: 147,980 simulated arrivals, mean rate
+36.995 ev/s against 37.032 from the formula (ν = 0.528, dark rate 17.463
+ev/s).
+
+## Addendum, 2026-12-02: the paper documents the photon-counting model only
+
+The paper was rewritten around the model of items 11 and 12 with centred jumps
+in the channel and in the background modes. Items 1 to 10 concern the softmin
+models, which are no longer in the paper (last paper that contains them:
+`paper_archive/2026-12-02_softmin_interference_pre_photon_counting/`).
+
+| claim | before 2026-12-02 | now |
+|---|---|---|
+| exact compensator, bounds, monotone rate (item 11) | Proposition 4, Appendix E | Proposition 1, Section 4.6, proof in the text |
+| mean rate (item 12) | Proposition 5, Appendix E | Proposition 2, Section 4.6, proof in the text |
+| centred jumps add energy (item 13, new) | not stated | Proposition 3, Section 4.6, proof in the text |
+
+Later on 2026-12-02 a Notation section was added as Section 2, so the Methods
+are Section 4 (Section 3 in the first version of this addendum), and symbols
+were renamed so that every letter has one meaning in the paper. No claim, proof
+or number changed. The renames that touch the items below: the history
+F_{t⁻} is written H_{t⁻}; the elapsed time in a gap u is τ, with τ₀ in the
+sampler; the sums S_k of the proof of Proposition 1 are Σ_n; the second
+arrival index k of the cross term is i′; the target rate r* is λ̄_tgt and the
+closed-loop rate r(κ) is λ̄(κ). The full list is in the header of
+`section/notation.tex`.
+
+Item 11 now also states the floor λ ≥ κςμ, which is immediate because the
+field term is non-negative. Status of items 11 and 12 on trained models
+(cluster run `mimic2_centred_7d`, nine checkpoints): with the branching ratio
+measured in the roll-outs (0.76 to 0.86), κςμ/(1−ν) gives the simulated rate
+to within 0.8% in every checkpoint. This checks the bookkeeping identity of
+item 12 on finite roll-outs; it does not show stationarity (the ratio of the
+arrival counts of the two halves of the scored span is 0.94 to 1.16).
+
+## 13. Centred jumps add energy, not amplitude (Proposition 3, Section 4.6)
+**Claim.** If the type of each arrival is drawn from p_i = p(·|t_i⁻), then
+E[J_i | F_{t_i⁻}, t_i] = 0, E[‖φ(t_i⁺)‖² | ·] = ‖φ(t_i⁻)‖² + E[‖J_i‖² | ·],
+and after a cold start E[φ_j(t)²] = E[Σ_{t_i<t} J_{i,j}² e^{−2ω_j(t−t_i)}].
+**Assumptions.** J_i = G(t_i)(1_{e_i} − p_i) with G(t_i) and p_i functions of
+the history before t_i (the kick size is read at the left limit, the tables
+are constants); types drawn from p_i; cold start at zero field.
+**Proof.** The conditional mean of the one-hot vector is p_i; the cross
+products multiply a later jump by quantities known before its type is drawn.
+Integrability from bounded jumps (table spreads; |ϑ| bounded because
+g ∈ (−1,1)^H) and the Poisson domination of item 11(ii).
+**Establishes.** Under the model's own marks the energy of every mode has the
+mean of its self part, so the energy that k arrivals leave grows like k and
+not like k².
+**Does not establish.** Anything on real data, where the types are the
+recorded ones and the jumps keep a mean wherever p_i is wrong. Nothing about
+the timing part of the innovation (no drift between arrivals is included).
+The statement "each arrival adds κς·E‖J‖² stored arrivals" is first order in
+‖φ‖².
+**Numerical status.** `tests/test_mimic2.py::test_centred_background` and
+`test_centred_rule_in_the_sampler` (expected jump under p is zero for both
+groups). Cluster roll-outs, nine checkpoints: |mean jump|/rms at most 0.001
+and cross/self within ±0.009 for both groups (per mode within ±0.13). On the
+real test stream: |mean jump|/rms 0.02 to 0.11, cross/self up to 1.38.
+
+## 14. Thinning under the local bound (Section 4.9)
+**Claim.** Proposals drawn at the rate λ(t_i+u₀) from elapsed time u₀, each
+accepted with probability λ(t_i+u)/λ(t_i+u₀), with the bound lowered to the
+rate at a rejected proposal, sample the next arrival exactly.
+**Assumptions.** Item 11(iii) (the rate is non-increasing until the next
+arrival); the bound is a function of the path up to the current proposal.
+**Proof.** Ogata thinning with a piecewise-constant dominating rate that is
+predictable; a Poisson proposal process can be restarted at any time.
+**Does not establish.** Any efficiency guarantee: the acceptance rate depends
+on how fast the rate falls inside a gap.
+**Numerical status.** `tests/test_mimic2.py::test_ogata_thinning_matches_inversion`
+and `test_sampler_matches_likelihood`: rescaled gaps of more than 20,000
+sampled arrivals have mean within 0.03 of 1 and KS below 0.02; rate and type
+frequencies agree with the inversion sampler; no proposal met a rate above
+its bound. Cluster roll-outs: acceptance 33% to 43%, 2.3 to 3.0 proposals per
+arrival, no gap above 200 proposals.

@@ -1,0 +1,213 @@
+% Section 2, added 2026-12-02 at the author's request ("update the main so
+% that each notation is explained after the introduction"). The section
+% lists every symbol of the paper once, with the place of its definition.
+%
+% KEEP IN STEP: a symbol that is added, renamed, or dropped in any other
+% section must be added, renamed, or dropped here.
+%
+% To give every letter one meaning, the following symbols were renamed in
+% the other sections on the same day (implementer's choices, not the
+% author's):
+%   book rules     price p -> P; decreases d -> v^down; netted trade volume
+%                  m -> v^tr; unexplained change r -> y; record time t_j dropped
+%   encoder        layer outputs u^(l) -> h^(l); weights a, D, d, W, C, c, S, E
+%                  -> rho-tilde, A_g, b_g, A_in, A_out, b_out, A_sk, A_ev;
+%                  gap Delta_i -> Delta t_i
+%   field          elapsed time u -> tau (u is the rescaled time of
+%                  NOTATION.md); R_b -> R_B; channel mode index r -> j;
+%                  identity matrix I dropped; kick bias v_0 -> b_V; gate
+%                  weights W_o -> A_o; table matrices Xi and Z dropped (the
+%                  gain matrix is defined by its columns)
+%   properties     moment sums S_k -> Sigma_n; history F_{t-} -> H_{t-};
+%                  second arrival index k -> i'; common component c -> J_0
+%   rates          training rate r -> lambda-bar_tr; target r^* ->
+%                  lambda-bar_tgt; closed-loop rate r(kappa) ->
+%                  lambda-bar(kappa); dominating rate lambda-bar -> lambda^*;
+%                  fit coefficients a, c -> beta_1, beta_0; window length
+%                  W = 1024 written as a number
+%   roll-outs      sequence index i -> q
+%   evaluation     bucket index b -> t; Fano terms X, Delta S, M ->
+%                  Q_Delta, S_{t+Delta} - S_t, M_Delta
+%   photon section integrated intensity W -> Lambda_Delta; count N -> N_Delta
+% Kept from NOTATION.md: e = (c, s, delta), s in {b, a}, Delta u_i for the
+% rescaled gaps, one symbol for the history.
+
+\section{Notation}
+\label{sec:notation}
+
+\autoref{tab:notation} lists every symbol of the paper, grouped by the
+part of the paper that introduces it, with the place of its definition.
+Each symbol has one meaning throughout. The conventions of the next
+paragraph apply everywhere.
+
+\paragraph{Conventions.}
+Time $t$ is in seconds and rates are in arrivals per second. A subscript
+$t$ and an argument $(t)$ mean the same, so $\phi_t=\phi(t)$. For a
+quantity $f$ that jumps at an arrival, $f(t^-)$ is its value just before
+time $t$, the left limit, and $f(t^+)$ is its value just after. Vectors are
+columns in a real space $\mathbb{R}^n$, $^{\top}$ is the transpose,
+$\lVert\cdot\rVert$ is the Euclidean norm, $\odot$ is the elementwise
+product, $\mathrm{diag}(\cdot)$ is the diagonal matrix of a vector, and a
+scalar function of a vector acts on each entry. The index $i$ runs over
+arrivals, $j$ over the modes of the field, $e$ over event types, $\ell$
+over the layers of the encoder, and $q$ over the sequences of a roll-out.
+A prime marks a second index or variable of the same kind, as in $i'$,
+$j'$, and $t'$. A $\Delta$ in front of a symbol is
+the increment of that quantity at arrival $i$, as in $\Delta t_i$,
+$\Delta u_i$, and $\Delta S_i$, and $\Delta$ alone is the length of a
+counting window. A hat marks the mean of a jump table under the model's
+type distribution just before an arrival. A bar marks an average over
+arrivals or over time. The subscript $0$ on $\varsigma_0$ marks a starting
+value. $\mathbb{E}$ and $\mathrm{Var}$ are the expectation and the
+variance, $\log$ is the natural logarithm, $\sigma$ is the logistic
+sigmoid, $\mathrm{clip}(z,z_1,z_2)$ limits $z$ to the interval
+$[z_1,z_2]$, and softplus, GELU, tanh, and LayerNorm are the standard
+functions of those names. An \emph{event} is one change of the book and an
+\emph{arrival} is the set of events of one book record
+(Section~\ref{subsec:event-construction}).
+
+{\small
+\setlength{\tabcolsep}{5pt}
+\setlength{\LTcapwidth}{\textwidth}
+\renewcommand{\arraystretch}{1.22}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.18\textwidth}>{\raggedright\arraybackslash}p{0.60\textwidth}>{\raggedright\arraybackslash}p{0.16\textwidth}@{}}
+\caption{Notation. The last column gives the section or the equation that
+defines the symbol.}\label{tab:notation}\\
+\toprule
+symbol & meaning & defined in\\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\autoref{tab:notation}, continued}\\
+\toprule
+symbol & meaning & defined in\\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{continued on the next page}\\
+\endfoot
+\bottomrule
+\endlastfoot
+\multicolumn{3}{@{}l}{\emph{Events and the order book}}\\
+\addlinespace[2pt]
+$e=(c,s,\delta)$ & event type, given by a class, a side, and a level & Sec.~\ref{subsec:event-construction}\\
+$c$ & class of a type: limit order (LO), cancel order (CO), market order (MO), or inside-spread order (IS) & Sec.~\ref{subsec:event-construction}\\
+$s\in\{b,a\}$ & side of a type, bid ($b$) or ask ($a$) & Sec.~\ref{subsec:event-construction}\\
+$\delta$ & level of a type. For an LO or a CO it is the rank of the price on its side, with $\delta=1$ the best quote. For an IS it is the improvement over the previous best quote in ticks. For an MO it is $1$ & Sec.~\ref{subsec:event-construction}\\
+$K$ & number of levels kept per side, $K=10$. A level beyond $K$ gives the out-of-$K$ type of its class and side & Sec.~\ref{subsec:event-construction}\\
+$\mathcal{E}$, $|\mathcal{E}|$ & set of event types and its size, $|\mathcal{E}|=6K+8=68$ & Sec.~\ref{subsec:event-construction}\\
+$P$ & a price of the book & Sec.~\ref{subsec:event-construction}\\
+$v^-$, $v^+$ & resting size at a price before and after a book record & Sec.~\ref{subsec:event-construction}\\
+$v^{\downarrow}$ & sum of the decreases that the rows of a record show at a price & Sec.~\ref{subsec:event-construction}\\
+$v^{\mathrm{tr}}$ & trade volume netted at a price in a record, $v^{\mathrm{tr}}\le v^{\downarrow}$ & Sec.~\ref{subsec:event-construction}\\
+$y$ & change of the size at a price that trades do not explain, $y=v^+-v^-+v^{\mathrm{tr}}$. $y<0$ gives a CO, and $y>0$ gives an LO or an IS & Sec.~\ref{subsec:event-construction}\\
+$t_0$, $t_1$ & times of two consecutive book records in the examples of \autoref{fig:graph_infer} & \autoref{fig:graph_infer}\\
+\addlinespace[4pt]
+\multicolumn{3}{@{}l}{\emph{Arrivals, rates, and likelihood}}\\
+\addlinespace[2pt]
+$t$, $T$ & time; length of an observation or simulation horizon & Sec.~\ref{sec:background}\\
+$t_i$, $\Delta t_i$ & time of arrival $i$; gap $\Delta t_i=t_i-t_{i-1}$ that precedes it & Sec.~\ref{sec:background}, \ref{subsec:pc-backbone}\\
+$X_i$ & set of the types of the events of arrival $i$ & Sec.~\ref{subsec:event-construction}\\
+$e_i$ & scored type of arrival $i$, the first type of $X_i$ in vocabulary order & Sec.~\ref{subsec:event-construction}\\
+$\mathcal{H}_T$, $\mathcal{H}_{t^-}$ & the arrivals up to time $T$; the history strictly before $t$ & Sec.~\ref{sec:background}\\
+$N(T)$, $N_\Delta$ & number of arrivals in $[0,T]$; number of arrivals in a window of length $\Delta$ & Sec.~\ref{sec:background}, \ref{sec:exp-protocol}\\
+$\lambda_e(t)$, $\lambda(t)$ & rate (conditional intensity) of type $e$; total rate $\lambda=\sum_e\lambda_e$ & Sec.~\ref{sec:background}, Eq.~\eqref{eq:pc-rate}\\
+$p(e\mid t)$, $p_i$ & type distribution $\lambda_e(t)/\lambda(t)$; its value $p(\cdot\mid t_i^-)$ just before arrival $i$ & Eq.~\eqref{eq:pc-rate}, Sec.~\ref{subsec:pc-jumps}\\
+$\Lambda(t)$ & compensator, the integral of $\lambda$ over $[0,t]$ & Sec.~\ref{sec:background}\\
+$\Delta u_i$ & rescaled gap $\Lambda(t_i)-\Lambda(t_{i-1})$, the compensator of the gap that precedes arrival $i$; $u=\Lambda(t)$ is the rescaled time & Sec.~\ref{sec:background}, \ref{sec:exp-protocol}\\
+$\mathcal{L}$ & likelihood of a stream & Sec.~\ref{sec:background}, Eq.~\eqref{eq:pc-nll}\\
+$\lambda^*$ & dominating rate of thinning; in our sampler, the local bound & Sec.~\ref{sec:background}, \ref{subsec:pc-sampler}\\
+\addlinespace[4pt]
+\multicolumn{3}{@{}l}{\emph{History encoder}}\\
+\addlinespace[2pt]
+$L$, $\ell$ & number of layers, $L=2$; index of a layer & Sec.~\ref{subsec:pc-backbone}\\
+$H$ & hidden size, $H=64$ & Sec.~\ref{subsec:pc-backbone}\\
+$\alpha_i$ & input of arrival $i$ to the encoder, the mean of the learned embeddings of the types in $X_i$ & Sec.~\ref{subsec:pc-backbone}\\
+$x^{(\ell)}$ & state of layer $\ell$ & Eq.~\eqref{eq:pc-backbone}\\
+$h^{(\ell)}_i$, $h(t_i^-)$ & output of layer $\ell$ at the left limit of arrival $i$; encoder output $h(t_i^-)=h^{(L)}_i$ & Eq.~\eqref{eq:pc-backbone}\\
+$\varrho^{(\ell)}_i$, $\tilde\varrho^{(\ell)}$ & decay rates of the state of layer $\ell$ over the gap that precedes arrival $i$; the learned raw values of their base rates & Eq.~\eqref{eq:pc-backbone}\\
+$A^{(\ell)}_{\mathrm{g}}$, $b^{(\ell)}_{\mathrm{g}}$ & weights and bias of the gate on the decay rates & Eq.~\eqref{eq:pc-backbone}\\
+$A^{(\ell)}_{\mathrm{in}}$ & weights of the drive from the layer below & Eq.~\eqref{eq:pc-backbone}\\
+$A^{(\ell)}_{\mathrm{out}}$, $b^{(\ell)}_{\mathrm{out}}$ & weights and bias of the output & Eq.~\eqref{eq:pc-backbone}\\
+$A^{(\ell)}_{\mathrm{sk}}$ & weights of the skip connection & Eq.~\eqref{eq:pc-backbone}\\
+$A^{(\ell)}_{\mathrm{ev}}$ & weights of the impulse that an arrival adds to the state & Eq.~\eqref{eq:pc-backbone}\\
+\addlinespace[4pt]
+\multicolumn{3}{@{}l}{\emph{Field and rates}}\\
+\addlinespace[2pt]
+$\phi_t=(Z_t,B_t)$ & field at time $t$, made of the channel modes $Z_t$ and the background modes $B_t$ & Sec.~\ref{subsec:pc-model}\\
+$m$, $R$, $R_B$ & number of modes, $m=R+R_B=18$; number of channel modes, $R=9$; number of background modes, $R_B=9$ & Sec.~\ref{subsec:pc-model}\\
+$j$, $\phi_j$ & index of a mode, channel modes first; amplitude of mode $j$ & Sec.~\ref{subsec:pc-model}\\
+$\omega_j$, $\omega_{\max}$ & decay rate of mode $j$, whose memory is $1/\omega_j$; the largest decay rate & Eq.~\eqref{eq:pc-decay}\\
+$\lVert\phi_t\rVert^2$ & energy of the field & Sec.~\ref{subsec:pc-model}\\
+$\tau$ & time elapsed since the last arrival & Eq.~\eqref{eq:pc-decay}\\
+$U$ & $|\mathcal{E}|\times m$ matrix with orthonormal columns, learned & Sec.~\ref{subsec:pc-model}\\
+$\chi_e$ & analyser of type $e$, with entries $\chi_{e,j}=U_{ej}\sqrt{2\omega_j}$ & Sec.~\ref{subsec:pc-model}\\
+$\varsigma$ & gain, learned & Eq.~\eqref{eq:pc-rate}\\
+$\mu_e$, $\mu$ & dark rate of type $e$ per unit of gain, learned, so that type $e$ arrives at the rate $\kappa\varsigma\mu_e$ when the field is empty; $\mu=\sum_e\mu_e$ & Eq.~\eqref{eq:pc-rate}\\
+$\kappa$ & calibration constant that multiplies every rate; $\kappa=1$ in training & Eq.~\eqref{eq:pc-rate}, Sec.~\ref{subsec:pc-sim}\\
+\addlinespace[4pt]
+\multicolumn{3}{@{}l}{\emph{Jumps}}\\
+\addlinespace[2pt]
+$\xi_e$, $\zeta_e$ & learned jump tables: the entry of type $e$ for the channel modes, in $\mathbb{R}^{R}$, and for the background modes, in $\mathbb{R}^{R_B}$ & Eq.~\eqref{eq:pc-jump}\\
+$\hat\xi(t_i)$, $\hat\zeta(t_i)$ & means of the two tables under $p_i$ & Eq.~\eqref{eq:pc-jump}\\
+$\vartheta(t_i)$ & kick size of the background modes at arrival $i$, set by the encoder & Eq.~\eqref{eq:pc-kick}\\
+$\theta$ & fixed scale of the kick size & Eq.~\eqref{eq:pc-kick}, Sec.~\ref{subsec:pc-training}\\
+$g$ & gated copy of the encoder output & Eq.~\eqref{eq:pc-kick}\\
+$V$, $b_V$ & weights and bias that map $g$ to the kick size & Eq.~\eqref{eq:pc-kick}\\
+$A_o$, $b_o$ & weights and bias of the gate inside $g$ & Eq.~\eqref{eq:pc-kick}\\
+$J_i$, $J_{i,j}$ & jump of the field at arrival $i$; its entry in mode $j$ & Eq.~\eqref{eq:pc-gain}\\
+$G(t_i)$ & gain matrix of the jump at arrival $i$ & Eq.~\eqref{eq:pc-gain}\\
+$\mathbf{1}_e$ & one-hot vector of type $e$ & Eq.~\eqref{eq:pc-gain}\\
+$p^{\mathrm{data}}$ & conditional law of the recorded types & Sec.~\ref{subsec:pc-cost}\\
+\addlinespace[4pt]
+\multicolumn{3}{@{}l}{\emph{Properties of the model}}\\
+\addlinespace[2pt]
+$S_t$ & stored arrivals, $S_t=\kappa\varsigma\log(1+\lVert\phi_t\rVert^2)$: the expected number of arrivals that the field would still release without a further jump & Sec.~\ref{subsec:pc-props}, \ref{subsec:pc-cost}\\
+$\Delta S_i$ & jump of $S$ at arrival $i$, the number of later arrivals that arrival $i$ triggers & Sec.~\ref{subsec:pc-props}\\
+$\nu$ & branching ratio, the mean of $\Delta S_i$ per arrival & Sec.~\ref{subsec:pc-props}\\
+$D_{j,t}$, $I_{j,t}$ & self term and cross term of the energy of mode $j$, with $\phi_j(t)^2=D_{j,t}+I_{j,t}$ & Sec.~\ref{subsec:pc-props}\\
+$k$ & a number of arrivals within one memory & Sec.~\ref{subsec:pc-cost}\\
+$J_0$ & a component of a jump that is the same at every arrival & Sec.~\ref{subsec:pc-cost}\\
+$w_j$, $\Sigma_n$ & used in the proof of Proposition~1 only: energy of mode $j$ at elapsed time $\tau$, and the sums $\Sigma_n=\sum_j(2\omega_j)^nw_j$ & Sec.~\ref{subsec:pc-props}\\
+\addlinespace[4pt]
+\multicolumn{3}{@{}l}{\emph{Training, sampling, and calibration}}\\
+\addlinespace[2pt]
+$\bar\lambda_{\mathrm{tr}}$ & arrival rate of the training split & Sec.~\ref{subsec:pc-training}\\
+$\pi_\pm$ & share of training arrivals whose scored type is an MO or an IS & Sec.~\ref{subsec:pc-training}\\
+$\nu_Z$, $\nu_B$ & starting branching ratios of the channel and of the background, $0.1$ and $0.3$ & Sec.~\ref{subsec:pc-training}\\
+$\varsigma_0$ & starting value of the gain & Eq.~\eqref{eq:pc-init}\\
+$\eta$ & starting scale of the channel table & Sec.~\ref{subsec:pc-training}\\
+$\epsilon_e$ & direction in which type $e$ moves the price, $-1$, $0$, or $+1$ & Sec.~\ref{subsec:pc-training}\\
+$\tau_0$ & elapsed time at which the sampler stands, with no arrival since $t_i$ & Sec.~\ref{subsec:pc-sampler}\\
+$q$ & index of a sequence of a roll-out, $q=1,\dots,32$ & Sec.~\ref{subsec:pc-sim}\\
+$\bar\lambda_{\mathrm{tgt}}$ & calibration target, the arrival rate of the first 4096 windows of the validation day & Sec.~\ref{subsec:pc-sim}\\
+$\bar\lambda(\kappa)$, $\nu(\kappa)$ & arrival rate and branching ratio of the roll-outs at the constant $\kappa$ & Sec.~\ref{subsec:pc-sim}\\
+$\beta_0$, $\beta_1$ & coefficients of the fit $1/\bar\lambda=\beta_1/\kappa+\beta_0$ of the calibration protocol & Sec.~\ref{subsec:pc-sim}\\
+\addlinespace[4pt]
+\multicolumn{3}{@{}l}{\emph{Evaluation statistics}}\\
+\addlinespace[2pt]
+$\Delta$ & length of a counting window, from $1$ to $50$\,s & Sec.~\ref{sec:exp-protocol}\\
+$F(\Delta)$ & Fano factor of the arrival counts, $\mathrm{Var}(N_\Delta)/\mathbb{E}[N_\Delta]$ & Sec.~\ref{sec:exp-protocol}\\
+$n_{q,t}$ & number of arrivals of sequence $q$ in the window that starts at $t$ & Sec.~\ref{sec:exp-protocol}\\
+$a_t$ & activity, the number of events in the 1\,s window that starts at $t$ & Sec.~\ref{sec:exp-protocol}\\
+$r_t$ & proxy return, the signed count of price-moving events in that window & Sec.~\ref{sec:exp-protocol}\\
+$Q_\Delta$, $M_\Delta$ & terms of the decomposition of the Fano factor: the stored arrivals that the arrivals of a window add in excess of $\nu$ each, and the number of arrivals of the window minus the integral of the rate & Sec.~\ref{sec:exp-dispersion}\\
+$\bar J$, $\overline{\lVert J\rVert^2}$ & mean jump and mean squared jump over arrivals & Sec.~\ref{sec:exp-protocol}\\
+\addlinespace[4pt]
+\multicolumn{3}{@{}l}{\emph{Photon counting (Section~\ref{sec:photon} only)}}\\
+\addlinespace[2pt]
+$E(t)$ & amplitude of the light field at a detector & Sec.~\ref{sec:photon}\\
+$\Lambda_\Delta$ & intensity integrated over a window of length $\Delta$, in expected counts & Sec.~\ref{sec:photon}\\
+$\psi$ & state vector of the emitting system; $\dot\psi$ is its time derivative & Sec.~\ref{sec:photon}\\
+$\lvert0\rangle$, $\lvert j\rangle$, $\langle\chi_e\rvert$ & level that does not decay; excited level $j$; the analyser $\chi_e$ as a row vector on the excited levels & Sec.~\ref{sec:photon}\\
+$L_e$, $L_e^{\dagger}$ & jump operator of detector $e$ and its adjoint & Sec.~\ref{sec:photon}\\
+$dN_e$ & increment of the count of detector $e$ & Sec.~\ref{sec:photon}\\
+\addlinespace[4pt]
+\multicolumn{3}{@{}l}{\emph{Abbreviations}}\\
+\addlinespace[2pt]
+\ssppp{}, \sppp{} & the model of this paper; the published state-space point process whose backbone it uses & Sec.~\ref{sec:intro}, \ref{sec:background}\\
+LOB, MTPP & limit order book; marked temporal point process & Sec.~\ref{sec:intro}, \ref{sec:background}\\
+BTC, ETH, SOL & the three assets, Bitcoin, Ether, and Solana, each quoted in USDT on Coinbase & Sec.~\ref{subsec:pc-data}\\
+NLL, KS, MAE & negative log-likelihood; Kolmogorov--Smirnov distance; mean absolute error & Sec.~\ref{sec:exp-protocol}\\
+ACF & autocorrelation function & Sec.~\ref{sec:exp-sf}\\
+m/r, c/s & mean jump over its root-mean-square size; cross-to-self ratio & Sec.~\ref{sec:exp-protocol}\\
+\end{longtable}}
