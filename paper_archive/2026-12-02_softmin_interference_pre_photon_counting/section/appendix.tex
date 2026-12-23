@@ -1,0 +1,301 @@
+\section{Technical Appendix}
+\label{sec:appendix}
+
+\subsection{The architectural rate bound}
+\paragraph{Proposition 1 (global ceiling).}
+For the head $g=o\odot\tanh(h_t)$, $z_{\mathrm{raw}}=w^{\!\top}g+b+q_t$,
+$z=z_{\max}-\mathrm{softplus}(z_{\max}-z_{\mathrm{raw}})$,
+$\lambda=\varsigma\,\mathrm{softplus}(z)$ with $\varsigma>0$:
+\[
+\lambda(t)\;\le\;\bar\lambda:=\varsigma\,\mathrm{softplus}(z_{\max})
+\]
+for every $h_t$, every value of the interference term $q_t$, and every
+$(W_o,b_o,w,b,\Xi)$.
+\emph{Proof.} $\mathrm{softplus}(x)>0$ for all $x$, so
+$z=z_{\max}-\mathrm{softplus}(z_{\max}-z_{\mathrm{raw}})<z_{\max}$;
+$\mathrm{softplus}$ is increasing, so
+$\lambda<\varsigma\,\mathrm{softplus}(z_{\max})$. The proof does not use
+the form of $z_{\mathrm{raw}}$, so the interference term cannot break the
+bound.
+
+Three consequences follow. (i) The conditional intensity is globally
+bounded, so for any finite horizon $T$ the compensator satisfies
+$\Lambda(T)\le\bar\lambda T<\infty$ and the process is non-explosive on
+$[0,T]$. (ii) The event count $N(T)$ is stochastically dominated by a
+homogeneous Poisson count with mean $\bar\lambda T$. The process can be
+constructed by thinning a homogeneous Poisson process of rate
+$\bar\lambda$, and thinning only removes points. (iii) $\bar\lambda$ is an
+exact dominating rate for Ogata thinning
+\citep{lewis1979thinning,ogata1981lewis}. The bound gives (i) to (iii)
+and nothing more. Stationarity, ergodicity, and realism remain empirical
+questions.
+
+\paragraph{Proposition 2 (parameter-dependent floor).}
+Since $g\in(-1,1)^H$ and $q_t\ge0$, for fixed trained parameters
+$z_{\mathrm{raw}}>b-\lVert w\rVert_1$, so
+\[
+\lambda\;\ge\;\underline{\lambda}:=\varsigma\,\mathrm{softplus}\bigl(z_{\max}
+-\mathrm{softplus}(z_{\max}-b+\lVert w\rVert_1)\bigr)\;>\;0,
+\]
+a strictly positive floor that is usually negligible numerically. The
+infimum of the intensity reaches zero only in the limit of unbounded
+parameters, so every fixed trained model has a positive floor. Without the
+interference term the same argument gives
+$z_{\mathrm{raw}}<b+\lVert w\rVert_1$, and
+$\varsigma\,\mathrm{softplus}(b+\lVert w\rVert_1)$ is a ceiling that can
+be computed after training even without the cap. With the interference
+term there is no such bound. The term $q_t$ is finite for every finite
+history but unbounded over histories, so the cap is the only ceiling.
+$z_{\max}$ is chosen by the user and fixed during training, so
+$\bar\lambda$ depends on $\varsigma$ alone.
+
+\paragraph{Proposition 3 (the interference term is mean-neutral).}
+Let arrivals have intensity $\kappa\lambda(t)$ for a constant $\kappa>0$,
+with $\kappa=1$ for the uncalibrated model, and let the type of each
+arrival be drawn from $p(\cdot\mid t_i)$, as in simulation. Write
+$v_r(t)=\mathrm{Var}_{e\sim p(\cdot\mid t)}(\xi_{e,r})$. Then, for every
+$t$ after a cold start at time $0$, $\mathbb{E}[I_t]=0$ and
+\[
+\mathbb{E}[q_t]=\mathbb{E}[D_t]
+=\sum_{r=1}^{R}\mathbb{E}\!\int_0^t e^{-2\omega_r(t-u)}\,v_r(u)\,
+\kappa\lambda(u)\,du
+\;\le\;\kappa\bar\lambda\sum_{r=1}^{R}
+\frac{\bigl(\max_e\xi_{e,r}-\min_e\xi_{e,r}\bigr)^2}{8\,\omega_r}.
+\]
+\emph{Proof.} Let $\mathcal{F}_{t^-}$ be the history strictly before $t$.
+Given $\mathcal{F}_{t_i^-}$ and the arrival time $t_i$, the type $e_i$ has
+law $p(\cdot\mid t_i)$, so by \eqref{eq:intf-jump}
+$\mathbb{E}[J_i\mid\mathcal{F}_{t_i^-},t_i]=0$ and
+$\mathbb{E}[J_{i,r}^2\mid\mathcal{F}_{t_i^-},t_i]=v_r(t_i)$. Each product
+in $I_t$ multiplies the later jump $J_{j,r}$ by quantities that are known
+before the type of arrival $j$ is drawn, namely $J_{i,r}$ and the two
+arrival times, so its mean is zero. Each jump is bounded, since
+$\lvert J_{i,r}\rvert\le\max_e\xi_{e,r}-\min_e\xi_{e,r}$, and by
+Proposition~1 the number of arrivals in $[0,t]$ is dominated by a Poisson
+count with mean $\kappa\bar\lambda t$, which has a finite second moment,
+so the double sum is integrable and $\mathbb{E}[I_t]=0$. The same
+conditioning replaces $J_{i,r}^2$ in $D_t$ by $v_r(t_i)$, and the sum of a
+predictable function over arrivals has the same mean as its integral
+against the intensity, which gives the middle expression. The bound uses
+$v_r\le(\max_e\xi_{e,r}-\min_e\xi_{e,r})^2/4$, the largest variance of a
+variable confined to an interval, then $\lambda\le\bar\lambda$, then
+$\int_0^te^{-2\omega_r(t-u)}\,du\le1/(2\omega_r)$.
+
+Three remarks follow. (i) The mean size of the channel is controlled by
+the spread of the amplitudes, the memory $1/\omega_r$, and the ceiling. On
+average the squared state equals its self part, and the cross terms only
+redistribute it over time. (ii) On real data the types are the recorded
+ones. The conditional mean of a jump is then
+$\sum_e\bigl(p^{\mathrm{data}}(e\mid t_i)-p(e\mid t_i)\bigr)\xi_e$, where
+$p^{\mathrm{data}}$ is the conditional law of the recorded types, and it
+vanishes only if the mark head is calibrated along the amplitude
+directions. Residuals that keep their direction accumulate in $Z$ over the
+channel's memory and give $I_t$ a positive mean. (iii) The rate depends
+on row $r$ of $\Xi$ only through $Z_r^2$, so flipping the sign of a whole
+row leaves the model unchanged. The initialization fixes the signs, and
+$\Gamma=\Xi^{\top}\Xi$ is unaffected.
+
+The self-term twin of Section~\ref{subsec:model} keeps a second state
+whose coordinate $r$ decays at rate $2\omega_r$ and jumps by $J_{i,r}^2$
+at each arrival; the sum of its coordinates is $D_t$. The full model and
+the twin both track the two states, so a trained checkpoint can be read
+with $q_t$ or with $D_t$.
+
+\subsection{Calibration protocol}
+\label{app:method-calibration}
+The target of each asset is its validation-split rate: $38.27$ ev/s for
+BTC, $47.92$ for ETH, and $23.98$ for SOL. For \ssppp{}, a probe runs 8
+sequences under one fixed seed with the sampler of
+Section~\ref{subsec:simcal}. Sequence $i$ starts from the state carried
+over the first $16+i$ validation windows, runs free for a burn-in of
+$900$\,s that is discarded, and is measured over the next $600$\,s. We
+start from $\kappa=1$ and multiply or divide $\kappa$ by 4 until the
+target is bracketed. We then bisect in $\log\kappa$ for at most ten
+steps, until a probe lands within $5\%$ of the target. From the fifth
+step on, such a probe is accepted only if its rate, pooled by sequence
+count with two 16-sequence probes under other seeds, is still within
+$5\%$; otherwise the bisection continues on the pooled rate. If the
+bisection ends without an accepted probe, we fit $1/r=a/\kappa+c$ to the
+probes whose rate is within a factor of three of the target, adding the
+nearest remaining probes if fewer than four qualify. This is the linear
+Hawkes law of Section~\ref{subsec:simcal}. We solve the fit for
+$\kappa$ and accept the root if three 32-sequence probes under different
+seeds average within $10\%$ of the target. A full-scale validation
+roll-out must then land within $15\%$. It uses 32 sequences, the same warm
+start and burn-in, and a second fixed seed. If it misses, we recalibrate
+once with 32-sequence probes and verify again. A checkpoint fails
+calibration if the bracketing fails, if the fitted root misses its
+confirmation, or if the second verification misses. We exclude failing
+checkpoints from the simulation comparison and report them. The $\kappa$
+of a checkpoint is found once and reused for all of its roll-out seeds.
+Probe seeds are deterministic, so a retried failure reproduces its
+bisection brackets bit for bit. We neither assume nor prove that the
+closed-loop rate is monotone in $\kappa$.
+
+The baseline outcomes that we report come from an earlier form of the
+protocol. Its probes and verification use the compensator-inversion
+sampler, each sequence is warm-started from one validation window with no
+burn-in, and there is neither the replicate confirmation nor the fitted
+root, so a checkpoint fails as soon as the bisection does not converge.
+% AUTHOR ACTION REQUIRED: (a) the replicate confirmation and the fitted
+% root entered the code on 2026-08-10 (commit aae89cb), after the July
+% baseline runs; rerun the baselines under the protocol above or keep this
+% paragraph. (b) The old text ended "It was monotone on every SS2P2 probe
+% ladder we ran." That held for the z_max = 6 checkpoints and does not
+% hold for the new ones (ETH full seeds 2 and 3 are non-monotone), so the
+% sentence is removed. (c) The kappa values below are those of the
+% z_max = 6 checkpoints of Section 4. For the new model on ETH: full seed
+% 1 kappa = 1.0 (verified at 53.8 ev/s, 12.2% above target); full seeds 2
+% and 3 failed at the fitted root (kappa 0.907 and 0.935, confirmation
+% rates 42.9 and 60.3 ev/s against 47.9).
+
+The calibrated multipliers $\kappa$ for seeds 1, 2 and 3 are as follows.
+\ssppp{}: BTC $0.545/0.569/0.648$, ETH $0.723/0.707/0.582$, SOL
+$0.557/0.595/0.621$. \spppu{}, passing checkpoints only: BTC $0.534$
+(seed 2) and $0.751$ (seed 3), ETH $1.102$ (seed 3). \spppub{}, passing
+checkpoints only: BTC $0.608$ (seed 1) and $0.439$ (seed 2), ETH
+$0.322/0.310/0.439$, SOL $0.534$ (seed 2).
+
+\subsection{Metric definitions}
+\textbf{NLL} is the per-event negative log-likelihood. The compensator is
+integrated by a 32-point log-spaced quadrature over each inter-event gap
+with a horizon of $60$\,s; beyond the grid the intensity is extended at
+its terminal value. \textbf{Type accuracy} is the top-1 accuracy of
+$p(e\mid t^{*})$ evaluated at the \emph{observed} next-event time
+$t^{*}$, so it is accuracy conditional on the observed time.
+\textbf{Expected-time MAE} computes $\hat{\mathbb{E}}[\Delta t]$ by
+survival quadrature on the same log-spaced grid, adds the tail term
+$S(T_{\max})/\lambda(T_{\max})$, clamps the result to
+$[10^{-6},2T_{\max}]$ with $T_{\max}=60$\,s, and reports the mean
+absolute error against the true gap. A streaming evaluator with carried
+state computes all three metrics, with one cold start per genuine stream
+segment, and stops with an error if any test event goes unscored.
+
+\subsection{Stylized-fact construction (order-flow proxy)}
+The models emit event times and types only, so the battery runs on an
+order-flow proxy that we apply in the same way to real and simulated
+streams. Events are bucketed at $1$\,s. Per bucket, the \emph{activity}
+$a_t$ is the total event count, and the \emph{proxy return} $r_t$ is the
+signed count of price-moving events in unit ticks. The price-moving events
+are market orders and best-level inside-spread improvements. A market
+order that consumes the ask and an improvement on the bid side count $+1$;
+a market order that consumes the bid and an improvement on the ask side
+count $-1$. The channel initialization of Section~\ref{subsec:training}
+uses the same signs, extended to inside-spread orders at every level. F0
+is the event
+rate. F2 is the Fano factor $\mathrm{Var}/\mathrm{Mean}$ of bucket counts
+aggregated at the scales $\{1,2,5,10,20,50\}$\,s and averaged over
+scales. F1, F3 to F9, and F11 are standard stylized-fact statistics of
+$r_t$: autocorrelation, kurtosis, Hill index, skewness, clustering,
+aggregated kurtosis, power-law decay of the $|r|$ autocorrelation,
+leverage, and timescale asymmetry. F10 is the correlation of $a_t$ with
+$|r_t|$, the activity--volatility relation. None of these are statistics
+of asset price returns, and we label them accordingly.
+
+\subsection{Model and training configuration}
+\label{app:method-training}
+All models share the input embedding, the optimizer, the windows, and the
+number of gradient steps. The input embedding has a channel embedding of
+size 64 and a time embedding of size 64. The \sppp{}-family decoders do
+not use the time embedding, since elapsed time enters them only through
+the decay of the backbone. The models differ in the decoder and in three
+training choices that only \ssppp{} makes. It trains with carried state,
+by TBPTT with a detached state passed between windows. It integrates the
+compensator by per-gap quadrature, where the baselines use the
+right-endpoint rule. It scores $\log\lambda$ at untyped arrivals, which
+the baselines charge through the compensator only. Backbone and decoder
+hidden size is 64, with two layers. We train for 12 epochs with AdamW at
+learning rate $2\times10^{-3}$ and weight decay $10^{-6}$, with
+gradient-norm clipping at $0.5$, TF32 matrix multiplies, and no dropout.
+We halve the learning rate after six epochs without validation improvement
+(ReduceLROnPlateau, factor 0.5, patience 5). Each step averages the window
+loss over 64 windows of 1024 arrivals at stride 1024. After every epoch we
+evaluate the validation loss and keep the checkpoint with the lowest
+value. For the baselines every validation window starts from the initial
+state. For \ssppp{} the state is carried along each of the seven daily
+validation segments, with a cold start at the beginning of each. We train
+three seeds, $\{1,2,3\}$. The backbone recursion is evaluated either with
+a sequential per-event loop or with an equivalent Hillis--Steele parallel
+prefix scan \citep{hillis1986scan}.
+% AUTHOR ACTION REQUIRED: the first sentence used to read "All models
+% share the input embedding, the likelihood, ...". The baselines have not
+% been retrained under the quadrature likelihood; see the note in Section
+% 3.4 (Likelihood).
+
+The \ssppp{} rate head uses $z_{\max}=14$. Its scale $\varsigma$ is
+softplus-parameterized and initialized from the training-split rate, with
+$\varsigma_0=\text{rate}/\ln 2$. The gate bias and the rate bias start at
+zero, and the rate weights are Xavier-uniform with gain $0.5$. The channel
+has $R=3$ coordinates with fixed decay rates
+$\omega=(1/2,\,1/20,\,1/200)$\,s$^{-1}$. Its amplitudes start at
+$\xi_{e,r}=\epsilon_e\,\eta_r$. To set $\eta_r$, suppose that arrivals come
+at the training-split rate $\varsigma_0\ln 2$, that a fraction $\pi_\pm$
+of them has $\epsilon_e\ne0$, and that their signs are independent and
+equally likely. Then
+$\mathbb{E}[Z_r^2]\approx\pi_\pm\,\varsigma_0\ln 2\;\eta_r^2/(2\omega_r)$,
+and
+\[
+\eta_r=\sqrt{\frac{2\,\omega_r\,q_{\mathrm{init}}}
+{R\,\pi_\pm\,\varsigma_0\ln 2}}
+\]
+gives $\mathbb{E}[q_t]\approx q_{\mathrm{init}}$. We measure $\pi_\pm$ on
+the training split as the share of arrivals whose scored type is a market
+order or an inside-spread order. On ETH the training-split rate is $42.76$
+ev/s and $\pi_\pm=0.307$, so $\eta=(0.039,\,0.012,\,0.0039)$ for
+$q_{\mathrm{init}}=0.06$. The trainable parameters are the ratios
+$\xi_{e,r}/\eta_r$, which start at $\epsilon_e$, so that one optimizer step
+moves every channel by the same relative amount. The model has
+$61{,}433$ parameters, of which $186$ are amplitudes.
+
+The compensator of a gap of length $\Delta$ is integrated in $x=\ln u$ by
+$Q$-point Gauss--Legendre quadrature over
+$[\ln(10^{-d}\Delta),\,\ln\Delta]$, where a rate that relaxes after an
+arrival is smooth, plus a rectangle at the first node for the remaining
+sliver $[0,10^{-d}\Delta]$. We use $(Q,d)=(8,3)$ in training and $(32,5)$
+for the validation and test losses. Each node evaluates the rate from the
+closed-form relaxation of the backbone and of the channel. In a check on
+synthetic streams from a randomly initialized model with enlarged
+amplitudes and rate weights, the 8-node rule agreed with a 256-node
+reference to within $10^{-4}$ on every gap, and the right-endpoint rule
+undercharged the total by about $7\%$.
+
+Simulation uses roll-outs of $32$ sequences with carried state, under
+three roll-out seeds. For \ssppp{} each sequence is warm-started as in
+Section~\ref{subsec:simcal}, runs through a burn-in of $900$\,s, which
+is $4.5$ times the longest channel memory, and is scored over the next
+$600$\,s. It samples by thinning under the constant ceiling
+$\kappa\varsigma\,\mathrm{softplus}(z_{\max})$. The baselines sample by
+compensator inversion from a state that encodes one real window of $W$
+arrivals, for $600$\,s of simulated time or $40{,}000$ arrivals, whichever
+comes first. The \spppub{} port is sized to match the
+benchmark, with $H{=}64$, two layers, and complex state dimension $P{=}64$
+per layer. Its architecture follows the official example configuration
+(\texttt{Int\_Backward\_LLH}, \texttt{relative\_time}, post-norm, GELU),
+and we verified it at the value level against the official classes.
+
+% The efficiency table (tab:speed) now lives in the main text, merged with
+% the calibration outcomes (tables/tab_cal_eff.tex, Section 4.4).
+
+\subsection{Dataset}
+The data are Coinbase BTC-USDT, ETH-USDT, and SOL-USDT trades and Level-2
+book updates, seven days per asset, encoded into $|\mathcal{E}|=62$ atomic
+types ($20+20+2+20$ over LO/CO/MO/IS $\times$ side $\times$ level). The
+genuine test events scored number $3{,}226{,}821$ for BTC,
+$3{,}623{,}575$ for ETH, and $2{,}000{,}638$ for SOL. Trades are attributed
+to book changes by the inter-update timestamp interval and netted against
+liquidity changes at the traded price. Residual decreases are
+cancellations. Multiple atomic events from one update share its timestamp
+and are ordered deterministically: MO, CO, LO, IS, bid before ask, then by
+level. Order sizes are retained in the dataset but unused by the models in
+this paper.
+% AUTHOR ACTION REQUIRED: add exact collection dates and timezone,
+% train/val/test boundaries and per-split event counts, number of genuine
+% segments per asset, timestamp resolution, and data-quality counters
+% (unmatched trades, ambiguous matches, dropped updates).
+
+% Material moved out of the main text to meet the page limit.
+% section/appx_experiments.tex is input once, from main.tex, after the
+% three-asset benchmark it belongs to (Appendix B).
+\input{section/appx_data}
+\input{section/appx_background}
+\input{section/appx_method}

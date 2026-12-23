@@ -1,0 +1,323 @@
+physics_mimic cap sweep: btc, book-rule events, 7 days from 2026-10-08, memories 0.0002 2 200 s
+written Sat 28 Nov 12:37:14 GMT 2026
+
+physics_mimic cap sweep: Fano factor of the event count, model against real
+(cal = calibrated kappa, mean over rollout seeds; best-k and kappa=1 are uncalibrated
+ diagnostics of a checkpoint whose calibration failed; selfread = cross terms off)
+
+task status and prediction on the test split:
+  z6    intf-full-s1  ok                                                   NLL  -2.130  timeNLL  -4.648  KS  0.133  mean_u  0.804
+  z6    intf-full-s2  ok                                                   NLL  -2.092  timeNLL  -4.625  KS  0.139  mean_u  0.818
+  z6    intf-full-s3  ok                                                   NLL  -2.086  timeNLL  -4.597  KS  0.138  mean_u  0.870
+  z10   intf-full-s1  ok                                                   NLL  -2.185  timeNLL  -4.720  KS  0.069  mean_u  0.916
+  z10   intf-full-s2  ok                                                   NLL  -2.200  timeNLL  -4.752  KS  0.087  mean_u  0.819
+  z10   intf-full-s3  ok                                                   NLL  -2.207  timeNLL  -4.731  KS  0.062  mean_u  0.934
+  z14   intf-full-s1  ok                                                   NLL  -2.264  timeNLL  -4.785  KS  0.035  mean_u  0.945
+  z14   intf-full-s2  ok                                                   NLL  -2.246  timeNLL  -4.778  KS  0.037  mean_u  0.928
+  z14   intf-full-s3  ok                                                   NLL  -2.247  timeNLL  -4.784  KS  0.047  mean_u  0.892
+
+cap   checkpoint    set        n   kappa     rate     F@1s     F@2s     F@5s    F@10s    F@20s    F@50s
+-------------------------------------------------------------------------------------------------------
+z6    intf-full-s1  cal        3  1.1988     66.9     33.3     46.9     71.8     96.3    126.8    184.2
+z6    intf-full-s1  selfread   1  1.1988     69.4     32.9     45.8     70.4     93.8    124.1    165.4
+z6    intf-full-s2  cal        3  1.3878     71.8     40.6     52.8     73.1     94.0    119.9    160.1
+z6    intf-full-s2  selfread   1  1.3782     68.8     39.4     50.5     71.2     89.8    113.5    145.3
+z6    intf-full-s3  cal        3  1.1988     71.4     19.7     24.5     32.6     40.2     47.3     59.5
+z6    intf-full-s3  selfread   1  1.2156     77.1     20.3     25.1     33.1     40.8     48.0     56.2
+
+z10   intf-full-s1  cal        3  1.2413     74.4    106.6    184.1    396.0    726.7   1336.4   3042.6
+z10   intf-full-s1  selfread   1  1.2408     77.3    110.4    192.8    421.9    780.7   1452.9   3296.3
+z10   intf-full-s2  cal        3  1.2854     69.8     68.6     94.3    144.5    190.8    239.7    317.3
+z10   intf-full-s2  selfread   1  1.2854     67.7     67.0     91.6    135.1    173.9    220.1    266.1
+z10   intf-full-s3  cal        3  1.1025     77.3     36.3     48.8     72.2     96.5    125.8    179.7
+z10   intf-full-s3  selfread   1  1.0949     73.2     35.3     46.9     69.1     88.4    113.2    148.3
+
+z14   intf-full-s1  cal        3  1.1337     73.9     52.2     67.3     93.0    115.6    139.7    165.7
+z14   intf-full-s1  selfread   1  1.1337     74.7     53.4     71.0    102.6    132.5    169.6    263.2
+z14   intf-full-s2  cal        3  1.2456     72.8     94.1    126.5    185.9    242.2    307.5    406.0
+z14   intf-full-s3  cal        3  1.1988     71.6     56.9     73.2    100.4    120.5    144.9    175.0
+z14   intf-full-s3  selfread   1  1.1988     74.4     56.7     72.9     97.2    120.6    136.2    155.4
+
+z6    real data                              64.2     73.5    109.0    183.8    289.9    474.2    976.0
+z10   real data                              64.2     73.5    109.0    183.8    289.9    474.2    976.0
+z14   real data                              64.2     73.3    108.6    183.6    289.3    473.2    972.8
+
+model / real at the longest window (calibrated sets only):
+  z6    intf-full-s1  0.192  (rate model / real 1.043)
+  z6    intf-full-s2  0.167  (rate model / real 1.119)
+  z6    intf-full-s3  0.062  (rate model / real 1.112)
+  z10   intf-full-s1  3.170  (rate model / real 1.160)
+  z10   intf-full-s2  0.331  (rate model / real 1.087)
+  z10   intf-full-s3  0.187  (rate model / real 1.204)
+  z14   intf-full-s1  0.173  (rate model / real 1.151)
+  z14   intf-full-s2  0.423  (rate model / real 1.134)
+  z14   intf-full-s3  0.182  (rate model / real 1.115)
+
+################################################################ z10
+physics_mimic   btc   z_max 10, memories 0.0002 2 200 s, book-rule events, 7 days from 2026-10-08 (split 5 \/ 1 \/ 1)
+task status:
+  DONE Sat 28 Nov 12:36:14 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z10/intf-full-s1
+  DONE Sat 28 Nov 12:36:14 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z10/intf-full-s2
+  DONE Sat 28 Nov 12:36:14 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z10/intf-full-s3
+
+
+========  PREDICTION (per genuine event; mean ± 95% CI over 3 train seeds)  ========
+model                 overall        timeNLL        markNLL             KS         mean_u           tMAE            ACC            PPL
+intf-full        -2.197±0.029   -4.734±0.041    2.537±0.036    0.073±0.033    0.890±0.153    0.021±0.005    0.331±0.010   12.642±0.451
+
+========  STYLIZED FACTS (rel-err vs real; rollout seeds averaged per checkpoint; mean ± 95% CI over checkpoints)  ========
+model                sim_rate        rate_re        Fano_re        clus_re      retACF_re          cal_k
+intf-full          73.83±9.37    0.166±0.169    0.750±1.243    0.642±0.608    0.709±0.601    1.210±0.237
+
+--------  Rollout-seed Monte-Carlo sd (mean within-checkpoint sd over 3 rollout seeds)  --------
+intf-full               5.257          0.056          0.330          0.067          0.070          0.000
+
+REPORT_OK all 1 models complete: 3 train seeds x 3 rollout seeds, all files present, required metrics finite
+
+ROOT /SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z10
+Fano scales (s): 1, 2, 5, 10, 20, 50
+
+== intf-full-s1
+  prediction   timeNLL -4.7197  markNLL 2.5351  mean_u 0.9159  KS 0.0692  acc 0.3312  (n=5369573)
+  selection    best val loss -2222.235  test loss -2258.906
+  channel      (val, epoch 12, read as 'full') E[Z^2] [0.111, 0.0119, 0.254]  E[D] [0.111, 0.00557, 0.00531]  cross/self [-0.00264, 1.14, 46.9]
+               n_q 0.145  n_q_eff 0.0679  mean slope 0.468  capped 0.453  amplitudes/alpha (signed types) [0.504, 0.699, 0.781]
+  sf_r1        k 1.241  rate 84.91 (real 64.18)  Fano model [129, 231, 523, 988, 1.87e+03, 4.44e+03]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.104  max rate/ceiling 1  gaps > 200 proposals 9480  burn-in 900 s  arrivals 1st half / 2nd half 1.046  (read as 'full')
+               in the model's own samples: E[Z^2] [0.139, 0.0129, 0.0202]  E[D] [0.139, 0.0131, 0.0149]  cross/self [0.000721, -0.00896, 0.355]
+  sf_r2        k 1.241  rate 59.7 (real 64.18)  Fano model [76.6, 119, 223, 370, 602, 1.15e+03]
+                                                      Fano real  [69.6, 104, 177, 273, 447, 925]
+               accept 0.104  max rate/ceiling 1  gaps > 200 proposals 9729  burn-in 900 s  arrivals 1st half / 2nd half 1.031  (read as 'full')
+               in the model's own samples: E[Z^2] [0.104, 0.0067, 0.0069]  E[D] [0.104, 0.00702, 0.00803]  cross/self [-0.000752, -0.0465, -0.14]
+  sf_r3        k 1.241  rate 78.74 (real 64.18)  Fano model [114, 202, 442, 822, 1.53e+03, 3.54e+03]
+                                                      Fano real  [72.4, 107, 187, 295, 482, 962]
+               accept 0.104  max rate/ceiling 1  gaps > 200 proposals 9682  burn-in 900 s  arrivals 1st half / 2nd half 0.9081  (read as 'full')
+               in the model's own samples: E[Z^2] [0.132, 0.0109, 0.0155]  E[D] [0.132, 0.0113, 0.0124]  cross/self [0.000603, -0.0343, 0.248]
+  sf_selfread_r1 k 1.241  rate 77.34 (real 64.18)  Fano model [110, 193, 422, 781, 1.45e+03, 3.3e+03]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.0795  max rate/ceiling 1  gaps > 200 proposals 9523  burn-in 900 s  arrivals 1st half / 2nd half 0.8403  (read as 'self')
+               in the model's own samples: E[Z^2] [0.129, 0.0112, 0.0151]  E[D] [0.129, 0.0111, 0.0117]  cross/self [-9.11e-05, 0.0113, 0.291]
+
+== intf-full-s2
+  prediction   timeNLL -4.7522  markNLL 2.5521  mean_u 0.819  KS 0.0874  acc 0.3274  (n=5369573)
+  selection    best val loss -2217.304  test loss -2247.28
+  channel      (val, epoch 12, read as 'full') E[Z^2] [0.093, 0.0205, 0.385]  E[D] [0.0936, 0.00601, 0.00646]  cross/self [-0.00596, 2.42, 58.5]
+               n_q 0.124  n_q_eff 0.0582  mean slope 0.469  capped 0.463  amplitudes/alpha (signed types) [0.61, 0.741, 0.768]
+  sf_r1        k 1.285  rate 69.59 (real 64.18)  Fano model [67.3, 93, 142, 191, 245, 315]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.0738  max rate/ceiling 1  gaps > 200 proposals 16898  burn-in 900 s  arrivals 1st half / 2nd half 0.9998  (read as 'full')
+               in the model's own samples: E[Z^2] [0.1, 0.00796, 0.00834]  E[D] [0.1, 0.00791, 0.00897]  cross/self [-0.000418, 0.00666, -0.0708]
+  sf_r2        k 1.285  rate 69.75 (real 64.18)  Fano model [67.9, 92.8, 143, 183, 225, 295]
+                                                      Fano real  [69.6, 104, 177, 273, 447, 925]
+               accept 0.0738  max rate/ceiling 1  gaps > 200 proposals 17188  burn-in 900 s  arrivals 1st half / 2nd half 0.9828  (read as 'full')
+               in the model's own samples: E[Z^2] [0.1, 0.00773, 0.00869]  E[D] [0.1, 0.00794, 0.00909]  cross/self [-0.00186, -0.0259, -0.0442]
+  sf_r3        k 1.285  rate 70 (real 64.18)  Fano model [70.5, 97.2, 149, 198, 250, 342]
+                                                      Fano real  [72.4, 107, 187, 295, 482, 962]
+               accept 0.0738  max rate/ceiling 1  gaps > 200 proposals 16940  burn-in 900 s  arrivals 1st half / 2nd half 0.9834  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0998, 0.00801, 0.0104]  E[D] [0.0998, 0.00792, 0.00905]  cross/self [-0.000414, 0.0106, 0.147]
+  sf_selfread_r1 k 1.285  rate 67.67 (real 64.18)  Fano model [67, 91.6, 135, 174, 220, 266]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.0701  max rate/ceiling 1  gaps > 200 proposals 17061  burn-in 900 s  arrivals 1st half / 2nd half 0.9719  (read as 'self')
+               in the model's own samples: E[Z^2] [0.0973, 0.00787, 0.00776]  E[D] [0.0972, 0.00767, 0.00881]  cross/self [0.000765, 0.0265, -0.119]
+
+== intf-full-s3
+  prediction   timeNLL -4.7309  markNLL 2.5236  mean_u 0.9337  KS 0.0617  acc 0.3356  (n=5369573)
+  selection    best val loss -2245.565  test loss -2281.663
+  channel      (val, epoch 12, read as 'full') E[Z^2] [0.123, 0.0123, 0.141]  E[D] [0.124, 0.00587, 0.00536]  cross/self [-0.00225, 1.09, 25.3]
+               n_q 0.159  n_q_eff 0.0771  mean slope 0.485  capped 0.434  amplitudes/alpha (signed types) [0.753, 0.667, 0.778]
+  sf_r1        k 1.103  rate 79.57 (real 64.18)  Fano model [35.8, 47.9, 71.1, 94.9, 125, 185]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.0956  max rate/ceiling 1  gaps > 200 proposals 3862  burn-in 900 s  arrivals 1st half / 2nd half 1.001  (read as 'full')
+               in the model's own samples: E[Z^2] [0.165, 0.00819, 0.00964]  E[D] [0.165, 0.00823, 0.00781]  cross/self [-0.000351, -0.00485, 0.234]
+  sf_r2        k 1.103  rate 77.43 (real 64.18)  Fano model [37.4, 50.2, 75.2, 101, 132, 186]
+                                                      Fano real  [69.6, 104, 177, 273, 447, 925]
+               accept 0.0956  max rate/ceiling 1  gaps > 200 proposals 3987  burn-in 900 s  arrivals 1st half / 2nd half 0.9888  (read as 'full')
+               in the model's own samples: E[Z^2] [0.16, 0.00799, 0.00734]  E[D] [0.16, 0.00802, 0.0076]  cross/self [0.000946, -0.00328, -0.0341]
+  sf_r3        k 1.103  rate 74.75 (real 64.18)  Fano model [35.7, 48.3, 70.3, 93.9, 121, 168]
+                                                      Fano real  [72.4, 107, 187, 295, 482, 962]
+               accept 0.0956  max rate/ceiling 1  gaps > 200 proposals 4045  burn-in 900 s  arrivals 1st half / 2nd half 0.9458  (read as 'full')
+               in the model's own samples: E[Z^2] [0.154, 0.00766, 0.00797]  E[D] [0.154, 0.00764, 0.00728]  cross/self [4.24e-05, 0.00325, 0.0936]
+  sf_selfread_r1 k 1.095  rate 73.19 (real 64.18)  Fano model [35.3, 46.9, 69.1, 88.4, 113, 148]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.0867  max rate/ceiling 1  gaps > 200 proposals 3949  burn-in 900 s  arrivals 1st half / 2nd half 0.9756  (read as 'self')
+               in the model's own samples: E[Z^2] [0.151, 0.00744, 0.0056]  E[D] [0.151, 0.00755, 0.00715]  cross/self [-0.000982, -0.0144, -0.217]
+
+################################################################ z14
+physics_mimic   btc   z_max 14, memories 0.0002 2 200 s, book-rule events, 7 days from 2026-10-08 (split 5 \/ 1 \/ 1)
+task status:
+  DONE Sat 28 Nov 12:20:14 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z14/intf-full-s1
+  DONE Sat 28 Nov 12:20:15 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z14/intf-full-s2
+  DONE Sat 28 Nov 12:20:15 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z14/intf-full-s3
+
+
+========  PREDICTION (per genuine event; mean ± 95% CI over 3 train seeds)  ========
+model                 overall        timeNLL        markNLL             KS         mean_u           tMAE            ACC            PPL
+intf-full        -2.253±0.025   -4.782±0.009    2.529±0.020    0.040±0.015    0.922±0.066    0.022±0.002    0.334±0.008   12.545±0.246
+
+========  STYLIZED FACTS (rel-err vs real; rollout seeds averaged per checkpoint; mean ± 95% CI over checkpoints)  ========
+model                sim_rate        rate_re        Fano_re        clus_re      retACF_re          cal_k
+intf-full          72.74±2.86    0.133±0.044    0.442±0.372    0.756±0.329    0.809±0.283    1.193±0.140
+
+--------  Rollout-seed Monte-Carlo sd (mean within-checkpoint sd over 3 rollout seeds)  --------
+intf-full               0.733          0.011          0.014          0.077          0.057          0.000
+
+REPORT_OK all 1 models complete: 3 train seeds x 3 rollout seeds, all files present, required metrics finite
+
+ROOT /SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z14
+Fano scales (s): 1, 2, 5, 10, 20, 50
+
+== intf-full-s1
+  prediction   timeNLL -4.7846  markNLL 2.5206  mean_u 0.9446  KS 0.0353  acc 0.3372  (n=5369573)
+  selection    best val loss -2295.067  test loss -2328.813
+  channel      (val, epoch 12, read as 'full') E[Z^2] [0.0627, 0.0102, 0.0742]  E[D] [0.0625, 0.00551, 0.006]  cross/self [0.00318, 0.845, 11.4]
+               n_q 0.0864  n_q_eff 0.0559  mean slope 0.647  capped 0.245  amplitudes/alpha (signed types) [0.248, 0.693, 0.774]
+  sf_r1        k 1.134  rate 75.25 (real 64.18)  Fano model [51.4, 66.8, 91.8, 114, 133, 148]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.0623  max rate/ceiling 1  gaps > 200 proposals 18429  burn-in 900 s  arrivals 1st half / 2nd half 0.9842  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0832, 0.00787, 0.00823]  E[D] [0.0832, 0.00774, 0.00837]  cross/self [-0.000673, 0.017, -0.0167]
+  sf_r2        k 1.134  rate 73.21 (real 64.18)  Fano model [52.8, 68.3, 94.1, 120, 144, 177]
+                                                      Fano real  [69.6, 104, 177, 273, 447, 925]
+               accept 0.0623  max rate/ceiling 1  gaps > 200 proposals 18817  burn-in 900 s  arrivals 1st half / 2nd half 0.974  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0809, 0.00746, 0.00945]  E[D] [0.0809, 0.00748, 0.00814]  cross/self [0.0004, -0.00206, 0.16]
+  sf_r3        k 1.134  rate 73.13 (real 64.18)  Fano model [52.2, 66.8, 93, 113, 142, 172]
+                                                      Fano real  [72.4, 107, 187, 295, 482, 962]
+               accept 0.0623  max rate/ceiling 1  gaps > 200 proposals 18700  burn-in 900 s  arrivals 1st half / 2nd half 1.007  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0807, 0.00762, 0.00905]  E[D] [0.0807, 0.00748, 0.00819]  cross/self [-0.000483, 0.0179, 0.105]
+  sf_selfread_r1 k 1.134  rate 74.74 (real 64.18)  Fano model [53.4, 71, 103, 132, 170, 263]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.0607  max rate/ceiling 1  gaps > 200 proposals 18621  burn-in 900 s  arrivals 1st half / 2nd half 0.9818  (read as 'self')
+               in the model's own samples: E[Z^2] [0.0825, 0.00804, 0.00781]  E[D] [0.0825, 0.00793, 0.00838]  cross/self [-7.45e-05, 0.0145, -0.0675]
+
+== intf-full-s2
+  prediction   timeNLL -4.7776  markNLL 2.5312  mean_u 0.9278  KS 0.0373  acc 0.3336  (n=5369573)
+  selection    best val loss -2264.486  test loss -2304.226
+  channel      (val, epoch 12, read as 'full') E[Z^2] [0.0633, 0.0124, 0.0928]  E[D] [0.0634, 0.00626, 0.00688]  cross/self [-0.0026, 0.98, 12.5]
+               n_q 0.0883  n_q_eff 0.056  mean slope 0.635  capped 0.255  amplitudes/alpha (signed types) [0.431, 0.755, 0.772]
+  sf_r1        k 1.246  rate 72.32 (real 64.18)  Fano model [90.7, 119, 172, 222, 279, 367]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.0582  max rate/ceiling 1  gaps > 200 proposals 31343  burn-in 900 s  arrivals 1st half / 2nd half 0.9609  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0715, 0.00667, 0.00581]  E[D] [0.0715, 0.00681, 0.00781]  cross/self [0.000392, -0.0208, -0.257]
+  sf_r2        k 1.246  rate 72.63 (real 64.18)  Fano model [93.2, 126, 183, 243, 307, 433]
+                                                      Fano real  [69.6, 104, 177, 273, 447, 925]
+               accept 0.0582  max rate/ceiling 1  gaps > 200 proposals 31220  burn-in 900 s  arrivals 1st half / 2nd half 0.9554  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0716, 0.00701, 0.00782]  E[D] [0.0716, 0.00697, 0.00772]  cross/self [-0.000559, 0.00571, 0.0126]
+  sf_r3        k 1.246  rate 73.39 (real 64.18)  Fano model [98.4, 134, 202, 261, 336, 418]
+                                                      Fano real  [72.4, 107, 187, 295, 482, 962]
+               accept 0.0582  max rate/ceiling 1  gaps > 200 proposals 31294  burn-in 900 s  arrivals 1st half / 2nd half 0.9882  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0727, 0.00716, 0.00765]  E[D] [0.0727, 0.00701, 0.00785]  cross/self [0.000967, 0.0213, -0.026]
+  sf_selfread_r1 missing
+
+== intf-full-s3
+  prediction   timeNLL -4.7835  markNLL 2.5361  mean_u 0.8925  KS 0.0467  acc 0.3311  (n=5369573)
+  selection    best val loss -2254.165  test loss -2302.53
+  channel      (val, epoch 12, read as 'full') E[Z^2] [0.0766, 0.0112, 0.131]  E[D] [0.0768, 0.00534, 0.00557]  cross/self [-0.00281, 1.1, 22.5]
+               n_q 0.101  n_q_eff 0.0654  mean slope 0.645  capped 0.243  amplitudes/alpha (signed types) [0.515, 0.713, 0.78]
+  sf_r1        k 1.199  rate 71.8 (real 64.18)  Fano model [57.5, 73.7, 103, 124, 150, 171]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.0569  max rate/ceiling 1  gaps > 200 proposals 23709  burn-in 900 s  arrivals 1st half / 2nd half 1.026  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0756, 0.00552, 0.00655]  E[D] [0.0756, 0.00554, 0.00598]  cross/self [1.28e-05, -0.00261, 0.0956]
+  sf_r2        k 1.199  rate 71.84 (real 64.18)  Fano model [55.8, 71.2, 95.6, 117, 137, 167]
+                                                      Fano real  [69.6, 104, 177, 273, 447, 925]
+               accept 0.0569  max rate/ceiling 1  gaps > 200 proposals 23476  burn-in 900 s  arrivals 1st half / 2nd half 0.9897  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0753, 0.00549, 0.00655]  E[D] [0.0754, 0.00549, 0.00592]  cross/self [-0.000263, -0.000534, 0.106]
+  sf_r3        k 1.199  rate 71.06 (real 64.18)  Fano model [57.5, 74.6, 103, 121, 148, 186]
+                                                      Fano real  [72.4, 107, 187, 295, 482, 962]
+               accept 0.0569  max rate/ceiling 1  gaps > 200 proposals 23619  burn-in 900 s  arrivals 1st half / 2nd half 1.019  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0741, 0.00549, 0.00468]  E[D] [0.0742, 0.00536, 0.00585]  cross/self [-0.00137, 0.0253, -0.201]
+  sf_selfread_r1 k 1.199  rate 74.39 (real 64.18)  Fano model [56.7, 72.9, 97.2, 121, 136, 155]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.0575  max rate/ceiling 1  gaps > 200 proposals 23348  burn-in 900 s  arrivals 1st half / 2nd half 1.003  (read as 'self')
+               in the model's own samples: E[Z^2] [0.0788, 0.0058, 0.00697]  E[D] [0.0788, 0.00579, 0.00622]  cross/self [-0.000566, 0.00194, 0.121]
+
+################################################################ z6
+physics_mimic   btc   z_max 6, memories 0.0002 2 200 s, book-rule events, 7 days from 2026-10-08 (split 5 \/ 1 \/ 1)
+task status:
+  DONE Sat 28 Nov 07:58:14 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z6/intf-full-s1
+  DONE Sat 28 Nov 07:58:14 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z6/intf-full-s2
+  DONE Sat 28 Nov 07:58:14 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z6/intf-full-s3
+
+
+========  PREDICTION (per genuine event; mean ± 95% CI over 3 train seeds)  ========
+model                 overall        timeNLL        markNLL             KS         mean_u           tMAE            ACC            PPL
+intf-full        -2.103±0.059   -4.624±0.063    2.521±0.028    0.137±0.008    0.831±0.087    0.022±0.002    0.336±0.008   12.440±0.353
+
+========  STYLIZED FACTS (rel-err vs real; rollout seeds averaged per checkpoint; mean ± 95% CI over checkpoints)  ========
+model                sim_rate        rate_re        Fano_re        clus_re      retACF_re          cal_k
+intf-full          70.03±6.68    0.091±0.104    0.707±0.279    0.832±0.191    0.865±0.103    1.262±0.271
+
+--------  Rollout-seed Monte-Carlo sd (mean within-checkpoint sd over 3 rollout seeds)  --------
+intf-full               0.953          0.015          0.008          0.020          0.032          0.000
+
+REPORT_OK all 1 models complete: 3 train seeds x 3 rollout seeds, all files present, required metrics finite
+
+ROOT /SAN/medic/TFOW/reviewer_data/experiments/physics_mimic_zmax_btc7d_fast/z6
+Fano scales (s): 1, 2, 5, 10, 20, 50
+
+== intf-full-s1
+  prediction   timeNLL -4.6482  markNLL 2.5183  mean_u 0.8036  KS 0.133  acc 0.3371  (n=5369573)
+  selection    best val loss -2161.971  test loss -2197.605
+  channel      (val, epoch 12, read as 'full') E[Z^2] [0.134, 0.0103, 0.0771]  E[D] [0.134, 0.00579, 0.00506]  cross/self [0.000295, 0.774, 14.2]
+               n_q 0.177  n_q_eff 0.0421  mean slope 0.238  capped 0.685  amplitudes/alpha (signed types) [0.858, 0.679, 0.778]
+  sf_r1        k 1.199  rate 67.82 (real 64.18)  Fano model [33.2, 46.9, 72.8, 98.6, 126, 179]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.124  max rate/ceiling 1  gaps > 200 proposals 4077  burn-in 900 s  arrivals 1st half / 2nd half 1  (read as 'full')
+               in the model's own samples: E[Z^2] [0.156, 0.00808, 0.00791]  E[D] [0.156, 0.00817, 0.00754]  cross/self [-0.000314, -0.0101, 0.0499]
+  sf_r2        k 1.199  rate 66.23 (real 64.18)  Fano model [33.4, 46.5, 70.3, 91.8, 121, 172]
+                                                      Fano real  [69.6, 104, 177, 273, 447, 925]
+               accept 0.124  max rate/ceiling 1  gaps > 200 proposals 4009  burn-in 900 s  arrivals 1st half / 2nd half 0.971  (read as 'full')
+               in the model's own samples: E[Z^2] [0.151, 0.00796, 0.00699]  E[D] [0.151, 0.00795, 0.00729]  cross/self [0.000116, 0.00163, -0.0414]
+  sf_r3        k 1.199  rate 66.75 (real 64.18)  Fano model [33.5, 47.3, 72.1, 98.4, 133, 201]
+                                                      Fano real  [72.4, 107, 187, 295, 482, 962]
+               accept 0.124  max rate/ceiling 1  gaps > 200 proposals 3998  burn-in 900 s  arrivals 1st half / 2nd half 0.9916  (read as 'full')
+               in the model's own samples: E[Z^2] [0.152, 0.00783, 0.00762]  E[D] [0.152, 0.00799, 0.00743]  cross/self [1.96e-05, -0.0206, 0.0254]
+  sf_selfread_r1 k 1.199  rate 69.45 (real 64.18)  Fano model [32.9, 45.8, 70.4, 93.8, 124, 165]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.12  max rate/ceiling 1  gaps > 200 proposals 3864  burn-in 900 s  arrivals 1st half / 2nd half 1.006  (read as 'self')
+               in the model's own samples: E[Z^2] [0.159, 0.00837, 0.00628]  E[D] [0.159, 0.00834, 0.00765]  cross/self [2.22e-05, 0.00315, -0.179]
+
+== intf-full-s2
+  prediction   timeNLL -4.6251  markNLL 2.5334  mean_u 0.8178  KS 0.139  acc 0.3329  (n=5369573)
+  selection    best val loss -2130.654  test loss -2153.711
+  channel      (val, epoch 12, read as 'full') E[Z^2] [0.0986, 0.0123, 0.25]  E[D] [0.0991, 0.00569, 0.00567]  cross/self [-0.00461, 1.17, 43]
+               n_q 0.133  n_q_eff 0.0334  mean slope 0.251  capped 0.671  amplitudes/alpha (signed types) [0.881, 0.68, 0.765]
+  sf_r1        k 1.388  rate 73.74 (real 64.18)  Fano model [41.5, 54.3, 76.5, 99.8, 132, 187]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.127  max rate/ceiling 1  gaps > 200 proposals 3435  burn-in 900 s  arrivals 1st half / 2nd half 0.9724  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0884, 0.00624, 0.0084]  E[D] [0.0883, 0.00614, 0.00647]  cross/self [0.00156, 0.0165, 0.298]
+  sf_r2        k 1.388  rate 71.03 (real 64.18)  Fano model [40.2, 52.2, 70.1, 89.8, 109, 138]
+                                                      Fano real  [69.6, 104, 177, 273, 447, 925]
+               accept 0.127  max rate/ceiling 1  gaps > 200 proposals 3478  burn-in 900 s  arrivals 1st half / 2nd half 0.9852  (read as 'full')
+               in the model's own samples: E[Z^2] [0.0845, 0.00605, 0.00658]  E[D] [0.0846, 0.0059, 0.00629]  cross/self [-0.000337, 0.025, 0.0455]
+  sf_r3        k 1.388  rate 70.6 (real 64.18)  Fano model [40.1, 51.8, 72.8, 92.4, 119, 155]
+                                                      Fano real  [72.4, 107, 187, 295, 482, 962]
+               accept 0.127  max rate/ceiling 1  gaps > 200 proposals 3495  burn-in 900 s  arrivals 1st half / 2nd half 0.9921  (read as 'full')
+               in the model's own samples: E[Z^2] [0.084, 0.00588, 0.00694]  E[D] [0.084, 0.00579, 0.00611]  cross/self [-0.000194, 0.0139, 0.136]
+  sf_selfread_r1 k 1.378  rate 68.76 (real 64.18)  Fano model [39.4, 50.5, 71.2, 89.8, 113, 145]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.106  max rate/ceiling 1  gaps > 200 proposals 3464  burn-in 900 s  arrivals 1st half / 2nd half 1.006  (read as 'self')
+               in the model's own samples: E[Z^2] [0.0813, 0.00575, 0.00431]  E[D] [0.0813, 0.00569, 0.00608]  cross/self [-3.83e-05, 0.0104, -0.291]
+
+== intf-full-s3
+  prediction   timeNLL -4.5975  markNLL 2.511  mean_u 0.8705  KS 0.138  acc 0.3387  (n=5369573)
+  selection    best val loss -2161.821  test loss -2196.434
+  channel      (val, epoch 12, read as 'full') E[Z^2] [0.149, 0.0105, 0.125]  E[D] [0.149, 0.0052, 0.00436]  cross/self [0.00212, 1.01, 27.8]
+               n_q 0.192  n_q_eff 0.0456  mean slope 0.237  capped 0.683  amplitudes/alpha (signed types) [0.914, 0.616, 0.769]
+  sf_r1        k 1.199  rate 71.1 (real 64.18)  Fano model [19.4, 23.8, 31.9, 39.4, 44.6, 50.8]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.127  max rate/ceiling 1  gaps > 200 proposals 749  burn-in 900 s  arrivals 1st half / 2nd half 0.9979  (read as 'full')
+               in the model's own samples: E[Z^2] [0.165, 0.00696, 0.00603]  E[D] [0.165, 0.00675, 0.00562]  cross/self [-0.000177, 0.0312, 0.0718]
+  sf_r2        k 1.199  rate 71.23 (real 64.18)  Fano model [19.7, 24.8, 32.5, 39.9, 47.5, 60]
+                                                      Fano real  [69.6, 104, 177, 273, 447, 925]
+               accept 0.127  max rate/ceiling 1  gaps > 200 proposals 695  burn-in 900 s  arrivals 1st half / 2nd half 0.9623  (read as 'full')
+               in the model's own samples: E[Z^2] [0.166, 0.00686, 0.00601]  E[D] [0.166, 0.00678, 0.00568]  cross/self [0.000226, 0.0116, 0.058]
+  sf_r3        k 1.199  rate 71.74 (real 64.18)  Fano model [20, 24.8, 33.3, 41.3, 49.9, 67.8]
+                                                      Fano real  [72.4, 107, 187, 295, 482, 962]
+               accept 0.127  max rate/ceiling 1  gaps > 200 proposals 742  burn-in 900 s  arrivals 1st half / 2nd half 1.001  (read as 'full')
+               in the model's own samples: E[Z^2] [0.166, 0.0069, 0.00749]  E[D] [0.166, 0.0068, 0.00573]  cross/self [0.000157, 0.0148, 0.308]
+  sf_selfread_r1 k 1.216  rate 77.13 (real 64.18)  Fano model [20.3, 25.1, 33.1, 40.8, 48, 56.2]
+                                                      Fano real  [74.8, 111, 185, 293, 479, 992]
+               accept 0.134  max rate/ceiling 1  gaps > 200 proposals 687  burn-in 900 s  arrivals 1st half / 2nd half 1.001  (read as 'self')
+               in the model's own samples: E[Z^2] [0.181, 0.00734, 0.00611]  E[D] [0.181, 0.00731, 0.00616]  cross/self [-0.000243, 0.00421, -0.00821]
+
+TASKS_OK 9 of 9

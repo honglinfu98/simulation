@@ -1,0 +1,69 @@
+\section{Introduction}
+\label{sec:intro}
+
+A limit order book (LOB) evolves through a continuous-time stream of order
+placements, cancellations, and trades. A generative model of this stream
+serves two purposes. In \emph{prediction} it scores the time and type of
+the next event given the history. In \emph{simulation} it rolls forward on
+its own samples and should reproduce the stylized facts of real order
+flow: calibrated event rates, burst--lull clustering, and heavy tails
+\citep{cont2001empirical}. Scoring the observed stream tests fidelity to
+one realization. Simulation tests whether the model has learned the
+process \citep{kumar2025f2sp}, which is harder, and which is what
+market-making world models, agent training, and counterfactual analysis
+need \citep{mars2025,nagy2025lobbench}.
+
+Neural MTPPs \citep{du2016recurrent,Mei2017TheProcess,Shchur2021NeuralReview}
+predict well. The continuous-time state-space model \sppp{}
+\citep{chang2025ctssm} reports state-of-the-art held-out likelihood on
+standard event-sequence benchmarks, but only under teacher forcing. Three
+obstacles separate such a model from a simulator. Its intensity has no
+closed-form bound, so roll-outs can drift hot and thinning has no exact
+dominating rate. Its likelihood is trained with an approximate
+compensator, and in our earlier implementation the intensity that scored
+an arrival was not the one that a sampler read just before it, so the
+function that was fitted was not the function that was sampled. And its
+rate reads a monotone summary of past activity, which can say that
+more recent events mean a higher rate but not that one-sided flow excites
+the market while balanced flow does not.
+
+\ssppp{} addresses the three in one decoder. Throughout, \emph{stable}
+means that the conditional intensity is globally bounded by an
+architectural constant, so finite-horizon event counts are stochastically
+dominated by homogeneous Poisson counts and roll-outs cannot explode. This
+implies neither stationarity, ergodicity, nor realism, which we assess
+empirically. Our contributions:
+\begin{enumerate}\setlength\itemsep{1pt}
+\item \textbf{A bounded rate head with an interference channel}
+  (Section~\ref{subsec:model}). A softmin cap gives a closed-form ceiling
+  that holds for every state and every weight but one scale. Inside the
+  cap, arrivals deposit signed, learned amplitudes into a linear state and
+  the rate reads its square, so same-direction arrivals reinforce and
+  opposite ones cancel. The pairwise weights form a low-rank positive
+  semi-definite matrix, and centering by the mark head makes the pairwise
+  terms mean-zero under the model's own marks (Proposition~3). A soft-max
+  mark head changes neither the total rate nor the ceiling.
+\item \textbf{One function for the likelihood, the quadrature, and the
+  sampler} (Sections~\ref{subsec:training}--\ref{subsec:simcal}). Between
+  arrivals the state relaxes in closed form, the compensator of each gap is
+  integrated by Gauss--Legendre quadrature on that relaxation, and exact
+  thinning evaluates the same function. Training and validation carry the
+  state across windows.
+\item \textbf{Verified rate calibration}: a scalar root-find that stays
+  inside the model family, keeps the ceiling exact and the mark ratios
+  fixed, is bracketed by the rate bounds, and must pass a full-scale
+  roll-out.
+\item \textbf{Evidence with its limits} (Section~\ref{sec:results}). On
+  Coinbase ETH the model improves the likelihood over six baselines and
+  over our earlier configuration, and it brings closed-loop count
+  dispersion to within a factor of three of real order flow at every scale
+  we measure. Ablation arms show that these gains come from the cap and
+  the training, not yet from the channel, and that the looser cap makes
+  the mean rate hard to calibrate.
+\end{enumerate}
+The appendix carries the work that preceded this model: a three-asset
+benchmark of an earlier configuration against six baselines
+(Appendix~\ref{sec:experiments}), a moment-fitted linear ground that
+closes the dispersion gap by another route (Appendix~\ref{sec:fano-gap}),
+and a wash-trading study built on the fitted compensator
+(Appendix~\ref{sec:appx-wash}).

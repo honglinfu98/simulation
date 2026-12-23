@@ -1,0 +1,602 @@
+@@ btc s1
+Created 21683 train sequences [day split: 5 zones, 22206235 events]
+Created 5478 val sequences [day split: 1 zones, 5609800 events]
+Created 5243 test sequences [day split: 1 zones, 5369573 events]
+Target rate measured from TRAIN split: 51.4071 ev/s
+mimic2 field: channel memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s background memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s signed scored fraction rho=0.0814 (TRAIN split) init gain=1269.3 alpha=0.010369 beta=[0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115]
+Total parameters: 56,675
+Stateful validation: 1 zones, 5478 windows, 5478 steps (test: 5243 windows)
+Compensator: closed form (decay tied to the rate), no quadrature; dark rate at init 30.844 ev/s, ceiling s (gamma_max + d) = 2.539e+09 ev/s
+Epoch 1/12
+Average train loss: 282.7561  (190s, 0.56s/step)
+Stateful validation took 1077s
+Average validation loss: -319.5657
+Saved best model with val loss: -319.5657
+Epoch 2/12
+Average train loss: -329.1627  (183s, 0.54s/step)
+Stateful validation took 1114s
+Average validation loss: -528.1255
+Saved best model with val loss: -528.1255
+Epoch 3/12
+Average train loss: -510.5549  (168s, 0.50s/step)
+Stateful validation took 1161s
+Average validation loss: -644.4391
+Saved best model with val loss: -644.4391
+Epoch 4/12
+Average train loss: -609.7994  (173s, 0.51s/step)
+Stateful validation took 1084s
+Average validation loss: -754.3488
+Saved best model with val loss: -754.3488
+Epoch 5/12
+Average train loss: -691.8096  (169s, 0.50s/step)
+Stateful validation took 1070s
+Average validation loss: -804.7294
+Saved best model with val loss: -804.7294
+Epoch 6/12
+Average train loss: -725.1309  (167s, 0.49s/step)
+Stateful validation took 1067s
+Average validation loss: -828.9456
+Saved best model with val loss: -828.9456
+Epoch 7/12
+Average train loss: -736.5503  (167s, 0.49s/step)
+Stateful validation took 1071s
+Average validation loss: -837.3407
+Saved best model with val loss: -837.3407
+Epoch 8/12
+Average train loss: -754.0177  (165s, 0.49s/step)
+Stateful validation took 1065s
+Average validation loss: -839.2182
+Saved best model with val loss: -839.2182
+Epoch 9/12
+Average train loss: -770.0081  (166s, 0.49s/step)
+Stateful validation took 1084s
+Average validation loss: -855.2933
+Saved best model with val loss: -855.2933
+Epoch 10/12
+Average train loss: -784.2699  (165s, 0.49s/step)
+Stateful validation took 1096s
+Average validation loss: -852.4505
+Epoch 11/12
+Average train loss: -766.0764  (166s, 0.49s/step)
+Stateful validation took 1082s
+Average validation loss: -737.5131
+Epoch 12/12
+Average train loss: -732.5493  (167s, 0.49s/step)
+Stateful validation took 1070s
+Average validation loss: -749.0661
+@@ btc s2
+Created 21683 train sequences [day split: 5 zones, 22206235 events]
+Created 5478 val sequences [day split: 1 zones, 5609800 events]
+Created 5243 test sequences [day split: 1 zones, 5369573 events]
+Target rate measured from TRAIN split: 51.4071 ev/s
+mimic2 field: channel memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s background memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s signed scored fraction rho=0.0814 (TRAIN split) init gain=1269.3 alpha=0.010369 beta=[0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115]
+Total parameters: 56,675
+Stateful validation: 1 zones, 5478 windows, 5478 steps (test: 5243 windows)
+Compensator: closed form (decay tied to the rate), no quadrature; dark rate at init 30.844 ev/s, ceiling s (gamma_max + d) = 2.539e+09 ev/s
+Epoch 1/12
+Average train loss: 284.6486  (210s, 0.62s/step)
+Stateful validation took 1468s
+Average validation loss: -207.8953
+Saved best model with val loss: -207.8953
+Epoch 2/12
+Average train loss: -276.9387  (182s, 0.54s/step)
+Stateful validation took 1466s
+Average validation loss: -566.4811
+Saved best model with val loss: -566.4811
+Epoch 3/12
+Average train loss: -409.6415  (195s, 0.58s/step)
+Stateful validation took 1439s
+Average validation loss: -671.8355
+Saved best model with val loss: -671.8355
+Epoch 4/12
+Average train loss: -514.1050  (197s, 0.58s/step)
+Stateful validation took 1252s
+Average validation loss: -767.4955
+Saved best model with val loss: -767.4955
+Epoch 5/12
+Average train loss: -615.2823  (173s, 0.51s/step)
+Stateful validation took 1190s
+Average validation loss: -803.0888
+Saved best model with val loss: -803.0888
+Epoch 6/12
+Average train loss: -757.7092  (173s, 0.51s/step)
+Stateful validation took 1277s
+Average validation loss: -864.1050
+Saved best model with val loss: -864.1050
+Epoch 7/12
+Average train loss: -787.2595  (176s, 0.52s/step)
+Stateful validation took 1494s
+Average validation loss: -885.5216
+Saved best model with val loss: -885.5216
+Epoch 8/12
+Average train loss: -805.5840  (204s, 0.60s/step)
+Stateful validation took 1461s
+Average validation loss: -888.9392
+Saved best model with val loss: -888.9392
+Epoch 9/12
+Average train loss: -817.5677  (179s, 0.53s/step)
+Stateful validation took 1492s
+Average validation loss: -902.7450
+Saved best model with val loss: -902.7450
+Epoch 10/12
+Average train loss: -828.8717  (197s, 0.58s/step)
+Stateful validation took 1476s
+Average validation loss: -914.4207
+Saved best model with val loss: -914.4207
+Epoch 11/12
+Average train loss: -842.0286  (194s, 0.57s/step)
+Stateful validation took 1289s
+Average validation loss: -926.9623
+Saved best model with val loss: -926.9623
+Epoch 12/12
+Average train loss: -809.4485  (160s, 0.47s/step)
+Stateful validation took 1057s
+Average validation loss: -835.3034
+@@ btc s3
+Created 21683 train sequences [day split: 5 zones, 22206235 events]
+Created 5478 val sequences [day split: 1 zones, 5609800 events]
+Created 5243 test sequences [day split: 1 zones, 5369573 events]
+Target rate measured from TRAIN split: 51.4071 ev/s
+mimic2 field: channel memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s background memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s signed scored fraction rho=0.0814 (TRAIN split) init gain=1269.3 alpha=0.010369 beta=[0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115, 0.0115]
+Total parameters: 56,675
+Stateful validation: 1 zones, 5478 windows, 5478 steps (test: 5243 windows)
+Compensator: closed form (decay tied to the rate), no quadrature; dark rate at init 30.844 ev/s, ceiling s (gamma_max + d) = 2.539e+09 ev/s
+Epoch 1/12
+Average train loss: 267.7641  (159s, 0.47s/step)
+Stateful validation took 1031s
+Average validation loss: -361.5048
+Saved best model with val loss: -361.5048
+Epoch 2/12
+Average train loss: -286.6626  (153s, 0.45s/step)
+Stateful validation took 1039s
+Average validation loss: -601.7464
+Saved best model with val loss: -601.7464
+Epoch 3/12
+Average train loss: -622.9339  (148s, 0.44s/step)
+Stateful validation took 1033s
+Average validation loss: -760.5625
+Saved best model with val loss: -760.5625
+Epoch 4/12
+Average train loss: -629.3935  (149s, 0.44s/step)
+Stateful validation took 1032s
+Average validation loss: -776.9016
+Saved best model with val loss: -776.9016
+Epoch 5/12
+Average train loss: -706.2611  (165s, 0.49s/step)
+Stateful validation took 1026s
+Average validation loss: -829.1055
+Saved best model with val loss: -829.1055
+Epoch 6/12
+Average train loss: -721.3288  (155s, 0.46s/step)
+Stateful validation took 1027s
+Average validation loss: -855.9793
+Saved best model with val loss: -855.9793
+Epoch 7/12
+Average train loss: -654.5179  (149s, 0.44s/step)
+Stateful validation took 1030s
+Average validation loss: -789.2594
+Epoch 8/12
+Average train loss: -684.0283  (148s, 0.44s/step)
+Stateful validation took 1040s
+Average validation loss: -718.0239
+Epoch 9/12
+Average train loss: -754.2589  (155s, 0.46s/step)
+Stateful validation took 1029s
+Average validation loss: -812.5865
+Epoch 10/12
+Average train loss: -742.3000  (147s, 0.43s/step)
+Stateful validation took 1022s
+Average validation loss: -905.7244
+Saved best model with val loss: -905.7244
+Epoch 11/12
+Average train loss: -747.8994  (146s, 0.43s/step)
+Stateful validation took 1023s
+Average validation loss: -731.3301
+Epoch 12/12
+Average train loss: -896.7722  (146s, 0.43s/step)
+Stateful validation took 1030s
+Average validation loss: -982.2273
+Saved best model with val loss: -982.2273
+@@ eth s1
+Created 18980 train sequences [day split: 5 zones, 19437854 events]
+Created 4716 val sequences [day split: 1 zones, 4829569 events]
+Created 4610 test sequences [day split: 1 zones, 4721064 events]
+Target rate measured from TRAIN split: 44.9983 ev/s
+mimic2 field: channel memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s background memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s signed scored fraction rho=0.0917 (TRAIN split) init gain=1111.1 alpha=0.010443 beta=[0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122]
+Total parameters: 56,675
+Stateful validation: 1 zones, 4716 windows, 4716 steps (test: 4610 windows)
+Compensator: closed form (decay tied to the rate), no quadrature; dark rate at init 26.999 ev/s, ceiling s (gamma_max + d) = 2.222e+09 ev/s
+Epoch 1/12
+Average train loss: 407.2269  (126s, 0.43s/step)
+Stateful validation took 778s
+Average validation loss: -173.7862
+Saved best model with val loss: -173.7862
+Epoch 2/12
+Average train loss: -288.2459  (120s, 0.40s/step)
+Stateful validation took 754s
+Average validation loss: 107.0534
+Epoch 3/12
+Average train loss: -450.2477  (121s, 0.41s/step)
+Stateful validation took 777s
+Average validation loss: -490.2161
+Saved best model with val loss: -490.2161
+Epoch 4/12
+Average train loss: -514.6767  (122s, 0.41s/step)
+Stateful validation took 768s
+Average validation loss: -559.6510
+Saved best model with val loss: -559.6510
+Epoch 5/12
+Average train loss: -542.1319  (121s, 0.41s/step)
+Stateful validation took 756s
+Average validation loss: -594.6327
+Saved best model with val loss: -594.6327
+Epoch 6/12
+Average train loss: -561.3174  (128s, 0.43s/step)
+Stateful validation took 827s
+Average validation loss: -616.7055
+Saved best model with val loss: -616.7055
+Epoch 7/12
+Average train loss: -575.9100  (120s, 0.41s/step)
+Stateful validation took 786s
+Average validation loss: -628.8178
+Saved best model with val loss: -628.8178
+Epoch 8/12
+Average train loss: -588.4128  (121s, 0.41s/step)
+Stateful validation took 772s
+Average validation loss: -636.0506
+Saved best model with val loss: -636.0506
+Epoch 9/12
+Average train loss: -599.8884  (120s, 0.41s/step)
+Stateful validation took 778s
+Average validation loss: -646.6923
+Saved best model with val loss: -646.6923
+Epoch 10/12
+Average train loss: -610.8048  (121s, 0.41s/step)
+Stateful validation took 757s
+Average validation loss: -667.5989
+Saved best model with val loss: -667.5989
+Epoch 11/12
+Average train loss: -639.4757  (121s, 0.41s/step)
+Stateful validation took 912s
+Average validation loss: -688.5866
+Saved best model with val loss: -688.5866
+Epoch 12/12
+Average train loss: -663.5738  (155s, 0.52s/step)
+Stateful validation took 994s
+Average validation loss: -713.3071
+Saved best model with val loss: -713.3071
+@@ eth s2
+Created 18980 train sequences [day split: 5 zones, 19437854 events]
+Created 4716 val sequences [day split: 1 zones, 4829569 events]
+Created 4610 test sequences [day split: 1 zones, 4721064 events]
+Target rate measured from TRAIN split: 44.9983 ev/s
+mimic2 field: channel memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s background memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s signed scored fraction rho=0.0917 (TRAIN split) init gain=1111.1 alpha=0.010443 beta=[0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122]
+Total parameters: 56,675
+Stateful validation: 1 zones, 4716 windows, 4716 steps (test: 4610 windows)
+Compensator: closed form (decay tied to the rate), no quadrature; dark rate at init 26.999 ev/s, ceiling s (gamma_max + d) = 2.222e+09 ev/s
+Epoch 1/12
+Average train loss: 260.3864  (122s, 0.41s/step)
+Stateful validation took 770s
+Average validation loss: -217.8711
+Saved best model with val loss: -217.8711
+Epoch 2/12
+Average train loss: -310.3690  (124s, 0.42s/step)
+Stateful validation took 846s
+Average validation loss: -442.4017
+Saved best model with val loss: -442.4017
+Epoch 3/12
+Average train loss: -446.2326  (155s, 0.52s/step)
+Stateful validation took 1276s
+Average validation loss: -496.6934
+Saved best model with val loss: -496.6934
+Epoch 4/12
+Average train loss: -506.6920  (155s, 0.52s/step)
+Stateful validation took 1274s
+Average validation loss: -547.6801
+Saved best model with val loss: -547.6801
+Epoch 5/12
+Average train loss: -521.4409  (155s, 0.52s/step)
+Stateful validation took 1273s
+Average validation loss: -577.5999
+Saved best model with val loss: -577.5999
+Epoch 6/12
+Average train loss: -464.0716  (155s, 0.52s/step)
+Stateful validation took 1276s
+Average validation loss: -560.9061
+Epoch 7/12
+Average train loss: -555.3262  (155s, 0.52s/step)
+Stateful validation took 1286s
+Average validation loss: -609.0695
+Saved best model with val loss: -609.0695
+Epoch 8/12
+Average train loss: -571.0013  (121s, 0.41s/step)
+Stateful validation took 1133s
+Average validation loss: -601.6054
+Epoch 9/12
+Average train loss: -594.2624  (155s, 0.52s/step)
+Stateful validation took 1280s
+Average validation loss: -637.2824
+Saved best model with val loss: -637.2824
+Epoch 10/12
+Average train loss: -609.7497  (155s, 0.52s/step)
+Stateful validation took 1273s
+Average validation loss: -645.1930
+Saved best model with val loss: -645.1930
+Epoch 11/12
+Average train loss: -620.7455  (156s, 0.53s/step)
+Stateful validation took 1141s
+Average validation loss: -657.9069
+Saved best model with val loss: -657.9069
+Epoch 12/12
+Average train loss: -628.6270  (120s, 0.41s/step)
+Stateful validation took 1157s
+Average validation loss: -666.0844
+Saved best model with val loss: -666.0844
+@@ eth s3
+Created 18980 train sequences [day split: 5 zones, 19437854 events]
+Created 4716 val sequences [day split: 1 zones, 4829569 events]
+Created 4610 test sequences [day split: 1 zones, 4721064 events]
+Target rate measured from TRAIN split: 44.9983 ev/s
+mimic2 field: channel memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s background memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s signed scored fraction rho=0.0917 (TRAIN split) init gain=1111.1 alpha=0.010443 beta=[0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122, 0.0122]
+Total parameters: 56,675
+Stateful validation: 1 zones, 4716 windows, 4716 steps (test: 4610 windows)
+Compensator: closed form (decay tied to the rate), no quadrature; dark rate at init 26.999 ev/s, ceiling s (gamma_max + d) = 2.222e+09 ev/s
+Epoch 1/12
+Average train loss: 368.2086  (138s, 0.47s/step)
+Stateful validation took 900s
+Average validation loss: 3.8397
+Saved best model with val loss: 3.8397
+Epoch 2/12
+Average train loss: -208.4708  (132s, 0.45s/step)
+Stateful validation took 918s
+Average validation loss: -205.9770
+Saved best model with val loss: -205.9770
+Epoch 3/12
+Average train loss: -384.4689  (136s, 0.46s/step)
+Stateful validation took 916s
+Average validation loss: -455.5516
+Saved best model with val loss: -455.5516
+Epoch 4/12
+Average train loss: -520.5844  (138s, 0.46s/step)
+Stateful validation took 906s
+Average validation loss: -584.2002
+Saved best model with val loss: -584.2002
+Epoch 5/12
+Average train loss: -571.6266  (133s, 0.45s/step)
+Stateful validation took 890s
+Average validation loss: -622.2533
+Saved best model with val loss: -622.2533
+Epoch 6/12
+Average train loss: -607.2170  (133s, 0.45s/step)
+Stateful validation took 882s
+Average validation loss: -654.0958
+Saved best model with val loss: -654.0958
+Epoch 7/12
+Average train loss: -657.0012  (134s, 0.45s/step)
+Stateful validation took 866s
+Average validation loss: -696.5223
+Saved best model with val loss: -696.5223
+Epoch 8/12
+Average train loss: -632.3773  (128s, 0.43s/step)
+Stateful validation took 877s
+Average validation loss: -592.1288
+Epoch 9/12
+Average train loss: -606.1863  (127s, 0.43s/step)
+Stateful validation took 889s
+Average validation loss: -662.7728
+Epoch 10/12
+Average train loss: -620.4061  (135s, 0.45s/step)
+Stateful validation took 887s
+Average validation loss: -669.2862
+Epoch 11/12
+Average train loss: -705.0984  (133s, 0.45s/step)
+Stateful validation took 891s
+Average validation loss: -740.9803
+Saved best model with val loss: -740.9803
+Epoch 12/12
+Average train loss: -741.5833  (130s, 0.44s/step)
+Stateful validation took 883s
+Average validation loss: -765.3931
+Saved best model with val loss: -765.3931
+@@ sol s1
+Created 9460 train sequences [day split: 5 zones, 9690540 events]
+Created 2980 val sequences [day split: 1 zones, 3051672 events]
+Created 3167 test sequences [day split: 1 zones, 3243478 events]
+Target rate measured from TRAIN split: 22.4335 ev/s
+mimic2 field: channel memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s background memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s signed scored fraction rho=0.1430 (TRAIN split) init gain=553.91 alpha=0.011844 beta=[0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173]
+Total parameters: 56,675
+Stateful validation: 1 zones, 2980 windows, 2980 steps (test: 3167 windows)
+Compensator: closed form (decay tied to the rate), no quadrature; dark rate at init 13.460 ev/s, ceiling s (gamma_max + d) = 1.108e+09 ev/s
+Epoch 1/12
+Average train loss: 984.0765  (67s, 0.46s/step)
+Stateful validation took 546s
+Average validation loss: 168.0683
+Saved best model with val loss: 168.0683
+Epoch 2/12
+Average train loss: 171.6779  (65s, 0.44s/step)
+Stateful validation took 540s
+Average validation loss: -140.2586
+Saved best model with val loss: -140.2586
+Epoch 3/12
+Average train loss: -56.7885  (62s, 0.42s/step)
+Stateful validation took 543s
+Average validation loss: -317.8483
+Saved best model with val loss: -317.8483
+Epoch 4/12
+Average train loss: -188.4141  (61s, 0.41s/step)
+Stateful validation took 502s
+Average validation loss: -402.3806
+Saved best model with val loss: -402.3806
+Epoch 5/12
+Average train loss: -277.2148  (65s, 0.44s/step)
+Stateful validation took 547s
+Average validation loss: -523.0057
+Saved best model with val loss: -523.0057
+Epoch 6/12
+Average train loss: -396.1993  (64s, 0.43s/step)
+Stateful validation took 532s
+Average validation loss: -602.9756
+Saved best model with val loss: -602.9756
+Epoch 7/12
+Average train loss: -441.9732  (63s, 0.43s/step)
+Stateful validation took 542s
+Average validation loss: -618.6092
+Saved best model with val loss: -618.6092
+Epoch 8/12
+Average train loss: -396.8544  (64s, 0.43s/step)
+Stateful validation took 537s
+Average validation loss: -423.1443
+Epoch 9/12
+Average train loss: -353.0876  (62s, 0.42s/step)
+Stateful validation took 530s
+Average validation loss: -597.4123
+Epoch 10/12
+Average train loss: -445.1418  (64s, 0.44s/step)
+Stateful validation took 529s
+Average validation loss: -645.4923
+Saved best model with val loss: -645.4923
+Epoch 11/12
+Average train loss: -484.4007  (62s, 0.42s/step)
+Stateful validation took 526s
+Average validation loss: -666.6035
+Saved best model with val loss: -666.6035
+Epoch 12/12
+Average train loss: -506.8648  (62s, 0.42s/step)
+Stateful validation took 533s
+Average validation loss: -680.8921
+Saved best model with val loss: -680.8921
+@@ sol s2
+Created 9460 train sequences [day split: 5 zones, 9690540 events]
+Created 2980 val sequences [day split: 1 zones, 3051672 events]
+Created 3167 test sequences [day split: 1 zones, 3243478 events]
+Target rate measured from TRAIN split: 22.4335 ev/s
+mimic2 field: channel memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s background memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s signed scored fraction rho=0.1430 (TRAIN split) init gain=553.91 alpha=0.011844 beta=[0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173]
+Total parameters: 56,675
+Stateful validation: 1 zones, 2980 windows, 2980 steps (test: 3167 windows)
+Compensator: closed form (decay tied to the rate), no quadrature; dark rate at init 13.460 ev/s, ceiling s (gamma_max + d) = 1.108e+09 ev/s
+Epoch 1/12
+Average train loss: 883.4181  (55s, 0.37s/step)
+Stateful validation took 490s
+Average validation loss: 71.7132
+Saved best model with val loss: 71.7132
+Epoch 2/12
+Average train loss: 71.2625  (55s, 0.38s/step)
+Stateful validation took 480s
+Average validation loss: -337.8331
+Saved best model with val loss: -337.8331
+Epoch 3/12
+Average train loss: -224.7261  (57s, 0.38s/step)
+Stateful validation took 486s
+Average validation loss: -505.8498
+Saved best model with val loss: -505.8498
+Epoch 4/12
+Average train loss: -345.7103  (56s, 0.38s/step)
+Stateful validation took 487s
+Average validation loss: -578.7755
+Saved best model with val loss: -578.7755
+Epoch 5/12
+Average train loss: -414.4149  (54s, 0.37s/step)
+Stateful validation took 479s
+Average validation loss: -618.4964
+Saved best model with val loss: -618.4964
+Epoch 6/12
+Average train loss: -414.7483  (57s, 0.39s/step)
+Stateful validation took 482s
+Average validation loss: -634.7195
+Saved best model with val loss: -634.7195
+Epoch 7/12
+Average train loss: -423.7582  (59s, 0.40s/step)
+Stateful validation took 479s
+Average validation loss: -651.6321
+Saved best model with val loss: -651.6321
+Epoch 8/12
+Average train loss: -487.0468  (55s, 0.37s/step)
+Stateful validation took 486s
+Average validation loss: -668.4912
+Saved best model with val loss: -668.4912
+Epoch 9/12
+Average train loss: -484.1119  (54s, 0.37s/step)
+Stateful validation took 488s
+Average validation loss: -674.6221
+Saved best model with val loss: -674.6221
+Epoch 10/12
+Average train loss: -445.6173  (54s, 0.37s/step)
+Stateful validation took 489s
+Average validation loss: -548.9088
+Epoch 11/12
+Average train loss: -483.7858  (54s, 0.37s/step)
+Stateful validation took 486s
+Average validation loss: -693.2298
+Saved best model with val loss: -693.2298
+Epoch 12/12
+Average train loss: -500.9317  (55s, 0.37s/step)
+Stateful validation took 485s
+Average validation loss: -676.0838
+@@ sol s3
+Created 9460 train sequences [day split: 5 zones, 9690540 events]
+Created 2980 val sequences [day split: 1 zones, 3051672 events]
+Created 3167 test sequences [day split: 1 zones, 3243478 events]
+Target rate measured from TRAIN split: 22.4335 ev/s
+mimic2 field: channel memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s background memories=[1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0] s signed scored fraction rho=0.1430 (TRAIN split) init gain=553.91 alpha=0.011844 beta=[0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173, 0.0173]
+Total parameters: 56,675
+Stateful validation: 1 zones, 2980 windows, 2980 steps (test: 3167 windows)
+Compensator: closed form (decay tied to the rate), no quadrature; dark rate at init 13.460 ev/s, ceiling s (gamma_max + d) = 1.108e+09 ev/s
+Epoch 1/12
+Average train loss: 954.8087  (90s, 0.61s/step)
+Stateful validation took 548s
+Average validation loss: 150.5046
+Saved best model with val loss: 150.5046
+Epoch 2/12
+Average train loss: 181.8526  (74s, 0.50s/step)
+Stateful validation took 539s
+Average validation loss: -70.4240
+Saved best model with val loss: -70.4240
+Epoch 3/12
+Average train loss: -68.9433  (71s, 0.48s/step)
+Stateful validation took 544s
+Average validation loss: -479.5086
+Saved best model with val loss: -479.5086
+Epoch 4/12
+Average train loss: -357.3571  (71s, 0.48s/step)
+Stateful validation took 544s
+Average validation loss: -573.8100
+Saved best model with val loss: -573.8100
+Epoch 5/12
+Average train loss: -356.0633  (71s, 0.49s/step)
+Stateful validation took 542s
+Average validation loss: -578.0283
+Saved best model with val loss: -578.0283
+Epoch 6/12
+Average train loss: -418.2390  (71s, 0.49s/step)
+Stateful validation took 541s
+Average validation loss: -605.7330
+Saved best model with val loss: -605.7330
+Epoch 7/12
+Average train loss: -460.2380  (71s, 0.48s/step)
+Stateful validation took 540s
+Average validation loss: -635.3962
+Saved best model with val loss: -635.3962
+Epoch 8/12
+Average train loss: -491.6251  (71s, 0.48s/step)
+Stateful validation took 546s
+Average validation loss: -652.5187
+Saved best model with val loss: -652.5187
+Epoch 9/12
+Average train loss: -510.1654  (71s, 0.48s/step)
+Stateful validation took 542s
+Average validation loss: -661.7640
+Saved best model with val loss: -661.7640
+Epoch 10/12
+Average train loss: -523.1569  (71s, 0.48s/step)
+Stateful validation took 543s
+Average validation loss: -673.2405
+Saved best model with val loss: -673.2405
+Epoch 11/12
+Average train loss: -494.7721  (73s, 0.50s/step)
+Stateful validation took 534s
+Average validation loss: -653.9236
+Epoch 12/12
+Average train loss: -524.5038  (77s, 0.52s/step)
+Stateful validation took 555s
+Average validation loss: -684.8801
+Saved best model with val loss: -684.8801

@@ -1,0 +1,272 @@
+============================== DATA
+btc: train 22,206,235 (21683 windows, rate 51.41/s), val 5,609,800 (5478 w, 64.93/s), test 5,369,573 (5243 w, 62.15/s); window span train 19.9s; signed fraction 0.0814; init {'gain': 1269.3110573628712, 'alpha': 0.010368720307200267, 'beta': [0.011458831760798179, 0.011458831760798179, 0.011458831760798179, 0.011458831760798179, 0.011458831760798179, 0.011458831760798179, 0.011458831760798179, 0.011458831760798179, 0.011458831760798179], 'dark': 0.024300000024300005}
+eth: train 19,437,854 (18980 windows, rate 45.00/s), val 4,829,569 (4716 w, 55.90/s), test 4,721,064 (4610 w, 54.64/s); window span train 22.8s; signed fraction 0.0917; init {'gain': 1111.0685371528734, 'alpha': 0.010443075785461838, 'beta': [0.012247683360725585, 0.012247683360725585, 0.012247683360725585, 0.012247683360725585, 0.012247683360725585, 0.012247683360725585, 0.012247683360725585, 0.012247683360725585, 0.012247683360725585], 'dark': 0.024300000024300005}
+sol: train 9,690,540 (9460 windows, rate 22.43/s), val 3,051,672 (2980 w, 35.32/s), test 3,243,478 (3167 w, 37.54/s); window span train 45.6s; signed fraction 0.1430; init {'gain': 553.913553745173, 'alpha': 0.011843593611823024, 'beta': [0.017346161230181057, 0.017346161230181057, 0.017346161230181057, 0.017346161230181057, 0.017346161230181057, 0.017346161230181057, 0.017346161230181057, 0.017346161230181057, 0.017346161230181057], 'dark': 0.0243000000243}
+============================== TRAINING (validation loss per window by epoch; best epoch)
+btc s1: best epoch 9 val -855.3 (-0.8352/arrival); first -319.6 last -749.1; train s/epoch 170, val s/epoch 1087, total h 4.19; val by epoch [-320, -528, -644, -754, -805, -829, -837, -839, -855, -852, -738, -749]
+btc s2: best epoch 11 val -927.0 (-0.9052/arrival); first -207.9 last -835.3; train s/epoch 187, val s/epoch 1363, total h 5.17; val by epoch [-208, -566, -672, -767, -803, -864, -886, -889, -903, -914, -927, -835]
+btc s3: best epoch 12 val -982.2 (-0.9592/arrival); first -361.5 last -982.2; train s/epoch 152, val s/epoch 1030, total h 3.94; val by epoch [-362, -602, -761, -777, -829, -856, -789, -718, -813, -906, -731, -982]
+eth s1: best epoch 12 val -713.3 (-0.6966/arrival); first -173.8 last -713.3; train s/epoch 125, val s/epoch 805, total h 3.10; val by epoch [-174, 107, -490, -560, -595, -617, -629, -636, -647, -668, -689, -713]
+eth s2: best epoch 12 val -666.1 (-0.6505/arrival); first -217.9 last -666.1; train s/epoch 144, val s/epoch 1165, total h 4.36; val by epoch [-218, -442, -497, -548, -578, -561, -609, -602, -637, -645, -658, -666]
+eth s3: best epoch 12 val -765.4 (-0.7475/arrival); first 3.8 last -765.4; train s/epoch 133, val s/epoch 892, total h 3.42; val by epoch [4, -206, -456, -584, -622, -654, -697, -592, -663, -669, -741, -765]
+sol s1: best epoch 12 val -680.9 (-0.6649/arrival); first 168.1 last -680.9; train s/epoch 63, val s/epoch 534, total h 1.99; val by epoch [168, -140, -318, -402, -523, -603, -619, -423, -597, -645, -667, -681]
+sol s2: best epoch 11 val -693.2 (-0.6770/arrival); first 71.7 last -676.1; train s/epoch 55, val s/epoch 485, total h 1.80; val by epoch [72, -338, -506, -579, -618, -635, -652, -668, -675, -549, -693, -676]
+sol s3: best epoch 12 val -684.9 (-0.6688/arrival); first 150.5 last -684.9; train s/epoch 74, val s/epoch 543, total h 2.06; val by epoch [151, -70, -480, -574, -578, -606, -635, -653, -662, -673, -654, -685]
+============================== PREDICTION per checkpoint and mean +- CI
+btc s1: n=5,369,573 overall_nll=-0.911  time_nll=-4.297  mark_nll=3.386  time_rescaling_ks=0.138  compensator_mean_u=0.949  compensator_var_u=2.55  genuine_mark_accuracy=0.170  genuine_mark_perplexity=29.6  time_mae_seconds=0.0233
+btc s2: n=5,369,573 overall_nll=-0.980  time_nll=-4.350  mark_nll=3.371  time_rescaling_ks=0.112  compensator_mean_u=0.922  compensator_var_u=1.94  genuine_mark_accuracy=0.150  genuine_mark_perplexity=29.1  time_mae_seconds=0.0242
+btc s3: n=5,369,573 overall_nll=-1.034  time_nll=-4.381  mark_nll=3.347  time_rescaling_ks=0.077  compensator_mean_u=0.987  compensator_var_u=2.00  genuine_mark_accuracy=0.162  genuine_mark_perplexity=28.4  time_mae_seconds=0.0224
+btc mean: overall_nll=$-0.975\pm0.153$  time_nll=$-4.343\pm0.105$  mark_nll=$3.368\pm0.049$  time_rescaling_ks=$0.109\pm0.076$  compensator_mean_u=$0.953\pm0.081$  compensator_var_u=$2.16\pm0.84$  genuine_mark_accuracy=$0.161\pm0.025$  genuine_mark_perplexity=$29.0\pm1.4$  time_mae_seconds=$0.0233\pm0.0022$
+  latex: $-0.975\pm0.153$ & $-4.343\pm0.105$ & $3.368\pm0.049$
+eth s1: n=4,721,064 overall_nll=-0.734  time_nll=-4.355  mark_nll=3.622  time_rescaling_ks=0.111  compensator_mean_u=0.931  compensator_var_u=1.87  genuine_mark_accuracy=0.142  genuine_mark_perplexity=37.4  time_mae_seconds=0.0266
+eth s2: n=4,721,064 overall_nll=-0.689  time_nll=-4.316  mark_nll=3.626  time_rescaling_ks=0.116  compensator_mean_u=0.927  compensator_var_u=2.12  genuine_mark_accuracy=0.136  genuine_mark_perplexity=37.6  time_mae_seconds=0.0268
+eth s3: n=4,721,064 overall_nll=-0.784  time_nll=-4.352  mark_nll=3.568  time_rescaling_ks=0.117  compensator_mean_u=0.931  compensator_var_u=1.85  genuine_mark_accuracy=0.120  genuine_mark_perplexity=35.4  time_mae_seconds=0.0274
+eth mean: overall_nll=$-0.736\pm0.118$  time_nll=$-4.341\pm0.055$  mark_nll=$3.605\pm0.081$  time_rescaling_ks=$0.114\pm0.008$  compensator_mean_u=$0.930\pm0.006$  compensator_var_u=$1.95\pm0.38$  genuine_mark_accuracy=$0.133\pm0.028$  genuine_mark_perplexity=$36.8\pm2.9$  time_mae_seconds=$0.0269\pm0.0011$
+  latex: $-0.736\pm0.118$ & $-4.341\pm0.055$ & $3.605\pm0.081$
+sol s1: n=3,243,478 overall_nll=-0.645  time_nll=-3.984  mark_nll=3.339  time_rescaling_ks=0.085  compensator_mean_u=0.958  compensator_var_u=1.69  genuine_mark_accuracy=0.168  genuine_mark_perplexity=28.2  time_mae_seconds=0.0499
+sol s2: n=3,243,478 overall_nll=-0.668  time_nll=-3.980  mark_nll=3.313  time_rescaling_ks=0.121  compensator_mean_u=0.881  compensator_var_u=1.53  genuine_mark_accuracy=0.175  genuine_mark_perplexity=27.5  time_mae_seconds=0.0539
+sol s3: n=3,243,478 overall_nll=-0.654  time_nll=-3.965  mark_nll=3.311  time_rescaling_ks=0.097  compensator_mean_u=0.939  compensator_var_u=1.84  genuine_mark_accuracy=0.157  genuine_mark_perplexity=27.4  time_mae_seconds=0.0519
+sol mean: overall_nll=$-0.656\pm0.028$  time_nll=$-3.976\pm0.025$  mark_nll=$3.321\pm0.039$  time_rescaling_ks=$0.101\pm0.046$  compensator_mean_u=$0.926\pm0.100$  compensator_var_u=$1.69\pm0.39$  genuine_mark_accuracy=$0.167\pm0.023$  genuine_mark_perplexity=$27.7\pm1.1$  time_mae_seconds=$0.0519\pm0.0049$
+  latex: $-0.656\pm0.028$ & $-3.976\pm0.025$ & $3.321\pm0.039$
+============================== CALIBRATION
+btc s1: target 73.55 rate@1 38.0 (0.52) probes 5 kappa 1.1497 verify 77.1 (4.9%) test rollouts 75.6
+btc s2: target 73.55 rate@1 20.8 (0.28) probes 13 kappa 1.2478 verify 64.4 (12.5%) test rollouts 68.7
+btc s3: target 73.55 rate@1 26.9 (0.37) probes 6 kappa 1.1337 verify 76.3 (3.7%) test rollouts 76.6
+eth s1: target 64.17 rate@1 26.5 (0.41) probes 9 kappa 1.1904 verify 63.7 (0.8%) test rollouts 63.1
+eth s2: target 64.17 rate@1 24.9 (0.39) probes 4 kappa 1.1822 verify 58.5 (8.8%) test rollouts 57.8
+eth s3: target 64.17 rate@1 21.5 (0.34) probes 9 kappa 1.2241 verify 69.1 (7.7%) test rollouts 67.6
+sol s1: target 35.33 rate@1 14.6 (0.41) probes 5 kappa 1.3217 verify 34.7 (1.8%) test rollouts 35.0
+sol s2: target 35.33 rate@1 13.2 (0.37) probes 4 kappa 1.3975 verify 35.4 (0.2%) test rollouts 35.5
+sol s3: target 35.33 rate@1 14.7 (0.42) probes 6 kappa 1.2854 verify 36.0 (1.9%) test rollouts 34.5
+============================== ROLL-OUTS: thinning, branching ratio, mean-rate law
+btc s1: kappa 1.1497 accept 0.335 proposals/arrival 2.99 rounds/step 2.98 rate 75.61 nu_sim 0.8024 law 75.58 (rel 0.04%) dark 14.93 max_rate 1.37e+05 ceiling 1.26e+09 first/second half 0.943 arrivals 4,355,241 | nu_real 0.7497 nu_trace_sim 0.8024 inv_norm real 0.935 sim 0.981
+btc s2: kappa 1.2478 accept 0.426 proposals/arrival 2.35 rounds/step 2.89 rate 68.72 nu_sim 0.7831 law 68.79 (rel 0.10%) dark 14.91 max_rate 2.54e+05 ceiling 1.14e+09 first/second half 1.163 arrivals 3,958,437 | nu_real 0.7143 nu_trace_sim 0.7832 inv_norm real 0.958 sim 0.984
+btc s3: kappa 1.1337 accept 0.385 proposals/arrival 2.60 rounds/step 2.88 rate 76.58 nu_sim 0.8343 law 76.59 (rel 0.00%) dark 12.69 max_rate 4.21e+05 ceiling 8.54e+08 first/second half 1.011 arrivals 4,411,193 | nu_real 0.8027 nu_trace_sim 0.8343 inv_norm real 0.951 sim 0.976
+eth s1: kappa 1.1904 accept 0.342 proposals/arrival 2.92 rounds/step 3.06 rate 63.07 nu_sim 0.7936 law 63.16 (rel 0.14%) dark 13.03 max_rate 5.99e+05 ceiling 1.28e+09 first/second half 0.997 arrivals 3,632,759 | nu_real 0.6975 nu_trace_sim 0.7937 inv_norm real 0.971 sim 0.986
+eth s2: kappa 1.1822 accept 0.360 proposals/arrival 2.78 rounds/step 2.89 rate 57.75 nu_sim 0.7640 law 57.68 (rel 0.12%) dark 13.61 max_rate 7.54e+05 ceiling 1.47e+09 first/second half 1.076 arrivals 3,326,305 | nu_real 0.6912 nu_trace_sim 0.7640 inv_norm real 0.958 sim 0.984
+eth s3: kappa 1.2241 accept 0.383 proposals/arrival 2.61 rounds/step 2.95 rate 67.62 nu_sim 0.8155 law 67.55 (rel 0.11%) dark 12.46 max_rate 5.83e+05 ceiling 9.88e+08 first/second half 1.009 arrivals 3,894,957 | nu_real 0.7188 nu_trace_sim 0.8155 inv_norm real 0.971 sim 0.986
+sol s1: kappa 1.3217 accept 0.426 proposals/arrival 2.35 rounds/step 3.04 rate 34.98 nu_sim 0.8592 law 35.14 (rel 0.48%) dark 4.95 max_rate 5.14e+05 ceiling 3.76e+08 first/second half 0.999 arrivals 2,014,695 | nu_real 0.8493 nu_trace_sim 0.8591 inv_norm real 0.894 sim 0.956
+sol s2: kappa 1.3975 accept 0.426 proposals/arrival 2.35 rounds/step 3.07 rate 35.50 nu_sim 0.8470 law 35.77 (rel 0.75%) dark 5.47 max_rate 3.16e+06 ceiling 4.74e+08 first/second half 0.995 arrivals 2,044,842 | nu_real 0.7648 nu_trace_sim 0.8470 inv_norm real 0.896 sim 0.957
+sol s3: kappa 1.2854 accept 0.412 proposals/arrival 2.43 rounds/step 3.07 rate 34.52 nu_sim 0.8622 law 34.53 (rel 0.03%) dark 4.76 max_rate 1.75e+06 ceiling 4.17e+08 first/second half 0.983 arrivals 1,988,193 | nu_real 0.8364 nu_trace_sim 0.8621 inv_norm real 0.893 sim 0.950
+============================== FANO (pooled F5 from stylized facts; within from the trace)
+btc real pooled (sf, events) 72.3 107.2 182.9 287.1 469.5 959.9
+btc real pooled (trace, arrivals) 64.8 90.7 138.2 194.8 279.5 495.1
+btc real within 61.1 83.4 120.2 159.4 210.4 332.6
+btc s1 pooled 28.5 33.8 41.0 45.2 46.3 43.5 | ratio 0.395 0.316 0.224 0.157 0.099 0.045
+btc s1 within 28.5 33.7 40.8 44.8 45.6 41.5 | ratio 0.466 0.405 0.339 0.281 0.217 0.125
+btc s1 hawkes 22.8 23.7 24.5 24.8 25.1 25.3 | 1/(1-nu)^2 25.6
+btc s2 pooled 30.7 41.0 62.9 88.8 127.0 223.7 | ratio 0.424 0.383 0.344 0.309 0.271 0.233
+btc s2 within 29.3 38.3 56.1 75.6 101.5 165.2 | ratio 0.479 0.459 0.467 0.474 0.482 0.497
+btc s2 hawkes 20.0 20.4 20.7 20.9 21.0 21.1 | 1/(1-nu)^2 21.3
+btc s3 pooled 56.2 71.5 103.7 133.7 172.1 260.6 | ratio 0.778 0.666 0.567 0.466 0.367 0.272
+btc s3 within 54.8 68.6 96.8 120.1 145.8 199.2 | ratio 0.897 0.823 0.806 0.754 0.693 0.599
+btc s3 hawkes 33.8 34.8 35.5 35.8 36.0 36.2 | 1/(1-nu)^2 36.4
+eth real pooled (sf, events) 65.5 101.2 188.8 311.9 535.2 1128.5
+eth real pooled (trace, arrivals) 55.4 84.2 153.0 252.8 429.5 900.5
+eth real within 43.5 60.5 93.9 135.2 196.5 329.0
+eth s1 pooled 44.1 52.8 66.3 78.7 90.7 114.6 | ratio 0.672 0.522 0.351 0.252 0.169 0.102
+eth s1 within 43.9 52.4 65.4 77.0 87.7 108.7 | ratio 1.008 0.867 0.697 0.570 0.446 0.330
+eth s1 hawkes 21.0 22.0 22.7 23.0 23.2 23.3 | 1/(1-nu)^2 23.5
+eth s2 pooled 41.3 52.8 75.7 98.9 128.0 174.2 | ratio 0.630 0.522 0.401 0.317 0.239 0.154
+eth s2 within 40.7 51.6 73.0 93.8 118.7 153.7 | ratio 0.934 0.854 0.778 0.694 0.604 0.467
+eth s2 hawkes 16.5 17.0 17.4 17.5 17.6 17.7 | 1/(1-nu)^2 18.0
+eth s3 pooled 43.0 57.1 87.8 120.0 161.2 223.2 | ratio 0.656 0.565 0.465 0.385 0.301 0.198
+eth s3 within 42.5 56.2 85.6 116.1 154.8 212.0 | ratio 0.976 0.929 0.912 0.859 0.788 0.644
+eth s3 hawkes 27.8 28.4 28.8 29.0 29.1 29.2 | 1/(1-nu)^2 29.4
+sol real pooled (sf, events) 44.9 63.7 111.3 183.5 319.4 697.4
+sol real pooled (trace, arrivals) 46.0 67.5 123.8 211.5 377.2 850.4
+sol real within 32.2 39.9 54.8 73.9 103.0 170.6
+sol s1 pooled 30.4 33.2 38.2 43.0 49.4 54.2 | ratio 0.677 0.522 0.344 0.235 0.155 0.078
+sol s1 within 30.3 33.2 38.1 42.7 49.0 53.3 | ratio 0.944 0.832 0.694 0.578 0.476 0.313
+sol s1 hawkes 41.4 44.7 47.5 48.6 49.3 49.9 | 1/(1-nu)^2 50.4
+sol s2 pooled 26.6 28.2 31.3 33.1 34.4 35.7 | ratio 0.594 0.443 0.281 0.181 0.108 0.051
+sol s2 within 26.6 28.2 31.2 33.0 34.2 35.2 | ratio 0.828 0.708 0.569 0.447 0.332 0.206
+sol s2 hawkes 34.9 36.7 38.6 39.8 40.8 41.7 | 1/(1-nu)^2 42.7
+sol s3 pooled 39.4 43.8 49.6 54.7 61.0 63.3 | ratio 0.879 0.687 0.446 0.298 0.191 0.091
+sol s3 within 39.4 43.7 49.4 54.4 60.6 62.4 | ratio 1.225 1.096 0.901 0.736 0.588 0.366
+sol s3 hawkes 44.7 47.2 49.4 50.5 51.3 51.9 | 1/(1-nu)^2 52.6
+============================== STYLIZED FACTS (mean over checkpoints of the mean over roll-out seeds)
+btc F0 mean event rate (ev/s)        real   64.1790  model   73.6457  [68.7293, 76.5890]  seeds 75.6189 68.7293 76.5890
+btc F1 |ACF r| lags1-10 (≈0)         real    0.2213  model    0.0064  [0.0044, 0.0093]  seeds 0.0093 0.0044 0.0056
+btc F2 excess kurtosis (>0)          real  106.7207  model   92.9021  [18.9565, 200.3584]  seeds 59.3915 18.9565 200.3584
+btc F2 Hill index                    real    1.6921  model    3.3384  [2.0940, 3.9968]  seeds 3.9245 3.9968 2.0940
+btc F3 skewness                      real    3.3925  model    2.1607  [0.8538, 3.2964]  seeds 2.3320 0.8538 3.2964
+btc F6 ACF|r| lags1-10 (>0)          real    0.1929  model    0.0146  [0.0085, 0.0197]  seeds 0.0085 0.0154 0.0197
+btc F7 rescaled kurtosis             real  230.9867  model   87.5562  [43.3373, 129.3996]  seeds 89.9316 43.3373 129.3996
+btc F8 ACF|r| decay exponent         real    0.4308  model    0.3471  [0.2580, 0.3995]  seeds 0.3995 0.2580 0.3840
+btc F9 leverage lags1-10             real    0.0259  model    0.0005  [-0.0002, 0.0019]  seeds 0.0019 -0.0002 -0.0002
+btc F10 corr(activity,|r|)           real    0.6176  model    0.4671  [0.4332, 0.5117]  seeds 0.4565 0.4332 0.5117
+btc F11 timescale asym (>0)          real   -0.0107  model    0.0003  [-0.0144, 0.0171]  seeds -0.0144 -0.0019 0.0171
+btc lag-1 ACF of r: real 0.4330 model 0.0325 -0.0004 0.0132
+eth F0 mean event rate (ev/s)        real   55.9837  model   62.8178  [57.7531, 67.6273]  seeds 63.0730 57.7531 67.6273
+eth F1 |ACF r| lags1-10 (≈0)         real    0.2817  model    0.0063  [0.0060, 0.0069]  seeds 0.0060 0.0061 0.0069
+eth F2 excess kurtosis (>0)          real   13.0520  model   89.1710  [40.3404, 172.2770]  seeds 172.2770 40.3404 54.8957
+eth F2 Hill index                    real    6.2161  model    2.7264  [2.3545, 3.3860]  seeds 2.3545 2.4389 3.3860
+eth F3 skewness                      real    0.9220  model    2.4263  [-1.6018, 6.9913]  seeds 6.9913 1.8894 -1.6018
+eth F6 ACF|r| lags1-10 (>0)          real    0.2382  model    0.0235  [0.0146, 0.0316]  seeds 0.0146 0.0316 0.0244
+eth F7 rescaled kurtosis             real  104.6209  model  119.7024  [40.9354, 253.0466]  seeds 253.0466 65.1251 40.9354
+eth F8 ACF|r| decay exponent         real    0.5156  model    0.6194  [0.4098, 0.7571]  seeds 0.4098 0.7571 0.6913
+eth F9 leverage lags1-10             real    0.1211  model    0.0017  [-0.0039, 0.0045]  seeds 0.0044 0.0045 -0.0039
+eth F10 corr(activity,|r|)           real    0.4473  model    0.5874  [0.5163, 0.6560]  seeds 0.6560 0.5900 0.5163
+eth F11 timescale asym (>0)          real   -0.0037  model    0.0092  [0.0031, 0.0208]  seeds 0.0036 0.0208 0.0031
+eth lag-1 ACF of r: real 0.5190 model -0.0030 -0.0020 0.0166
+sol F0 mean event rate (ev/s)        real   37.5427  model   35.0059  [34.5266, 35.5069]  seeds 34.9844 35.5069 34.5266
+sol F1 |ACF r| lags1-10 (≈0)         real    0.1292  model    0.0060  [0.0051, 0.0071]  seeds 0.0056 0.0071 0.0051
+sol F2 excess kurtosis (>0)          real   14.5888  model   23.2790  [11.9524, 35.3330]  seeds 35.3330 11.9524 22.5516
+sol F2 Hill index                    real    3.4482  model    2.7936  [2.1463, 3.7579]  seeds 2.4765 3.7579 2.1463
+sol F3 skewness                      real    0.0857  model    0.3771  [-1.0874, 2.7170]  seeds 2.7170 -0.4984 -1.0874
+sol F6 ACF|r| lags1-10 (>0)          real    0.0987  model    0.0038  [0.0014, 0.0054]  seeds 0.0044 0.0014 0.0054
+sol F7 rescaled kurtosis             real  249.9190  model   29.6726  [18.5191, 42.3911]  seeds 42.3911 18.5191 28.1076
+sol F8 ACF|r| decay exponent         real    0.1641  model    0.2505  [0.1923, 0.3045]  seeds 0.1923 0.3045 0.2546
+sol F9 leverage lags1-10             real    0.0166  model    0.0012  [-0.0005, 0.0030]  seeds 0.0030 0.0011 -0.0005
+sol F10 corr(activity,|r|)           real    0.5135  model    0.4600  [0.4385, 0.4820]  seeds 0.4820 0.4594 0.4385
+sol F11 timescale asym (>0)          real    0.0004  model    0.0063  [-0.0015, 0.0125]  seeds 0.0125 0.0079 -0.0015
+sol lag-1 ACF of r: real 0.2005 model 0.0070 0.0099 0.0038
+============================== FIELD: centring and counts per second
+btc s1 real     : ch cross/self +0.3959 mean/rms 0.0876 | bg +0.3070 0.1054 | rate 52.69 q5 6 q50 34 q95 164 q99 283 max 843 quiet 0.0478 burst 0.0008 top1% 0.071 top5% 0.228 channel in-share 0.442
+btc s1 simulated: ch cross/self +0.0022 mean/rms 0.0005 | bg +0.0017 0.0005 | rate 75.61 q5 26 q50 65 q95 161 q99 240 max 1075 quiet 0.0003 burst 0.0001 top1% 0.041 top5% 0.141 channel in-share 0.367
+btc s2 real     : ch cross/self +0.3081 mean/rms 0.0554 | bg +0.1283 0.0705 | rate 52.69 q5 6 q50 34 q95 164 q99 283 max 843 quiet 0.0478 burst 0.0008 top1% 0.071 top5% 0.228 channel in-share 0.236
+btc s2 simulated: ch cross/self +0.0000 mean/rms 0.0004 | bg -0.0004 0.0002 | rate 68.72 q5 24 q50 58 q95 150 q99 244 max 785 quiet 0.0002 burst 0.0001 top1% 0.047 top5% 0.153 channel in-share 0.210
+btc s3 real     : ch cross/self +0.3970 mean/rms 0.0390 | bg +0.0465 0.0512 | rate 52.69 q5 6 q50 34 q95 164 q99 283 max 843 quiet 0.0478 burst 0.0008 top1% 0.071 top5% 0.228 channel in-share 0.210
+btc s3 simulated: ch cross/self +0.0038 mean/rms 0.0003 | bg -0.0025 0.0002 | rate 76.58 q5 24 q50 62 q95 170 q99 298 max 2564 quiet 0.0004 burst 0.0011 top1% 0.063 top5% 0.174 channel in-share 0.184
+eth s1 real     : ch cross/self +0.0234 mean/rms 0.0480 | bg +0.0346 0.0800 | rate 44.59 q5 3 q50 28 q95 144 q99 237 max 698 quiet 0.0675 burst 0.0003 top1% 0.066 top5% 0.227 channel in-share 0.339
+eth s1 simulated: ch cross/self -0.0022 mean/rms 0.0003 | bg -0.0004 0.0009 | rate 63.07 q5 19 q50 50 q95 146 q99 254 max 1884 quiet 0.0005 burst 0.0004 top1% 0.060 top5% 0.175 channel in-share 0.342
+eth s2 real     : ch cross/self +0.1224 mean/rms 0.0237 | bg +0.0575 0.0640 | rate 44.59 q5 3 q50 28 q95 144 q99 237 max 698 quiet 0.0675 burst 0.0003 top1% 0.066 top5% 0.227 channel in-share 0.266
+eth s2 simulated: ch cross/self -0.0033 mean/rms 0.0002 | bg -0.0017 0.0002 | rate 57.75 q5 17 q50 44 q95 141 q99 243 max 1258 quiet 0.0004 burst 0.0006 top1% 0.060 top5% 0.181 channel in-share 0.272
+eth s3 real     : ch cross/self +0.1563 mean/rms 0.0333 | bg -0.0098 0.0465 | rate 44.59 q5 3 q50 28 q95 144 q99 237 max 698 quiet 0.0675 burst 0.0003 top1% 0.066 top5% 0.227 channel in-share 0.145
+eth s3 simulated: ch cross/self -0.0002 mean/rms 0.0002 | bg -0.0006 0.0002 | rate 67.62 q5 20 q50 54 q95 160 q99 259 max 1416 quiet 0.0007 burst 0.0005 top1% 0.056 top5% 0.170 channel in-share 0.154
+sol s1 real     : ch cross/self +0.5879 mean/rms 0.0173 | bg +0.0457 0.0327 | rate 37.74 q5 0 q50 22 q95 124 q99 182 max 376 quiet 0.1406 burst 0.0000 top1% 0.057 top5% 0.212 channel in-share 0.083
+sol s1 simulated: ch cross/self -0.0032 mean/rms 0.0008 | bg -0.0014 0.0001 | rate 34.98 q5 6 q50 27 q95 90 q99 154 max 875 quiet 0.0255 burst 0.0008 top1% 0.064 top5% 0.192 channel in-share 0.076
+sol s2 real     : ch cross/self +0.7749 mean/rms 0.0424 | bg +0.1873 0.0189 | rate 37.74 q5 0 q50 22 q95 124 q99 182 max 376 quiet 0.1406 burst 0.0000 top1% 0.057 top5% 0.212 channel in-share 0.080
+sol s2 simulated: ch cross/self +0.0018 mean/rms 0.0007 | bg +0.0036 0.0009 | rate 35.50 q5 7 q50 28 q95 87 q99 154 max 709 quiet 0.0177 burst 0.0005 top1% 0.060 top5% 0.183 channel in-share 0.069
+sol s3 real     : ch cross/self +1.3781 mean/rms 0.0175 | bg +0.0804 0.0195 | rate 37.74 q5 0 q50 22 q95 124 q99 182 max 376 quiet 0.1406 burst 0.0000 top1% 0.057 top5% 0.212 channel in-share 0.064
+sol s3 simulated: ch cross/self +0.0041 mean/rms 0.0007 | bg -0.0085 0.0008 | rate 34.52 q5 5 q50 25 q95 96 q99 183 max 944 quiet 0.0319 burst 0.0014 top1% 0.075 top5% 0.220 channel in-share 0.038
+============================== FIELD: share of released arrivals by memory (channel + background) and cross/self
+btc s1 real      out 0.0000 0.0001 0.0300 0.1885 0.5008 0.2133 0.0353 0.0189 0.0131 | channel total 0.442 | >=1s 0.0672 <=0.1s 0.9328 | cross/self ch 1,10,100s 1.45 12.35 10.00 bg 2.60 10.44 17.01
+btc s1 simulated out 0.0000 0.0001 0.0257 0.2593 0.5980 0.1009 0.0117 0.0022 0.0020 | channel total 0.367 | >=1s 0.0158 <=0.1s 0.9842 | cross/self ch 1,10,100s -0.01 0.01 0.00 bg 0.01 0.00 0.07
+btc s2 real      out 0.0000 0.0004 0.0008 0.1386 0.6993 0.1170 0.0348 0.0032 0.0059 | channel total 0.236 | >=1s 0.0439 <=0.1s 0.9561 | cross/self ch 1,10,100s 4.18 2.28 2.68 bg 7.19 4.19 5.79
+btc s2 simulated out 0.0000 0.0004 0.0007 0.2958 0.6602 0.0352 0.0048 0.0011 0.0019 | channel total 0.210 | >=1s 0.0077 <=0.1s 0.9923 | cross/self ch 1,10,100s -0.00 -0.00 0.00 bg -0.00 0.01 -0.02
+btc s3 real      out 0.0000 0.0001 0.0309 0.1136 0.6906 0.1366 0.0118 0.0117 0.0047 | channel total 0.210 | >=1s 0.0282 <=0.1s 0.9718 | cross/self ch 1,10,100s 3.31 5.59 12.27 bg 2.63 8.54 7.29
+btc s3 simulated out 0.0000 0.0001 0.0310 0.1637 0.7485 0.0512 0.0038 0.0012 0.0005 | channel total 0.184 | >=1s 0.0056 <=0.1s 0.9944 | cross/self ch 1,10,100s 0.01 0.02 -0.06 bg -0.01 -0.02 0.11
+eth s1 real      out 0.0000 0.0005 0.0288 0.1641 0.6899 0.0666 0.0376 0.0068 0.0056 | channel total 0.339 | >=1s 0.0501 <=0.1s 0.9499 | cross/self ch 1,10,100s 0.73 4.29 3.93 bg 1.94 4.29 39.23
+eth s1 simulated out 0.0000 0.0007 0.0297 0.1828 0.7125 0.0519 0.0203 0.0014 0.0007 | channel total 0.342 | >=1s 0.0225 <=0.1s 0.9775 | cross/self ch 1,10,100s -0.00 0.02 0.10 bg -0.00 -0.01 -0.02
+eth s2 real      out 0.0000 0.0003 0.0164 0.2364 0.5820 0.1299 0.0238 0.0022 0.0089 | channel total 0.266 | >=1s 0.0349 <=0.1s 0.9651 | cross/self ch 1,10,100s 2.99 1.57 4.37 bg 1.54 3.18 10.47
+eth s2 simulated out 0.0000 0.0004 0.0168 0.2891 0.5825 0.0992 0.0083 0.0012 0.0025 | channel total 0.272 | >=1s 0.0120 <=0.1s 0.9880 | cross/self ch 1,10,100s -0.00 0.03 0.08 bg -0.00 -0.02 -0.13
+eth s3 real      out 0.0000 0.0004 0.0331 0.0774 0.7994 0.0764 0.0037 0.0067 0.0029 | channel total 0.145 | >=1s 0.0133 <=0.1s 0.9867 | cross/self ch 1,10,100s 3.79 5.27 5.89 bg 0.81 5.34 7.71
+eth s3 simulated out 0.0000 0.0004 0.0302 0.0715 0.8500 0.0450 0.0012 0.0009 0.0005 | channel total 0.154 | >=1s 0.0027 <=0.1s 0.9973 | cross/self ch 1,10,100s 0.00 0.03 0.11 bg -0.01 0.00 -0.03
+sol s1 real      out 0.0000 0.0002 0.0077 0.0237 0.8255 0.0912 0.0252 0.0241 0.0023 | channel total 0.083 | >=1s 0.0516 <=0.1s 0.9484 | cross/self ch 1,10,100s 1.03 5.22 6.86 bg 1.44 23.22 7.10
+sol s1 simulated out 0.0001 0.0004 0.0101 0.0291 0.9098 0.0215 0.0264 0.0020 0.0006 | channel total 0.076 | >=1s 0.0290 <=0.1s 0.9710 | cross/self ch 1,10,100s 0.00 0.00 0.10 bg 0.02 -0.01 -0.05
+sol s2 real      out 0.0000 0.0001 0.0093 0.0199 0.7853 0.0830 0.0249 0.0660 0.0114 | channel total 0.080 | >=1s 0.1023 <=0.1s 0.8977 | cross/self ch 1,10,100s 3.32 5.89 10.20 bg 1.88 15.65 4.83
+sol s2 simulated out 0.0001 0.0003 0.0156 0.0256 0.9059 0.0289 0.0124 0.0091 0.0019 | channel total 0.069 | >=1s 0.0235 <=0.1s 0.9765 | cross/self ch 1,10,100s -0.01 -0.03 0.03 bg -0.00 -0.00 -0.01
+sol s3 real      out 0.0000 0.0001 0.0136 0.0158 0.8088 0.1184 0.0257 0.0113 0.0062 | channel total 0.064 | >=1s 0.0432 <=0.1s 0.9568 | cross/self ch 1,10,100s 1.08 5.20 20.74 bg 1.81 2.39 3.66
+sol s3 simulated out 0.0001 0.0002 0.0208 0.0201 0.9114 0.0300 0.0126 0.0041 0.0007 | channel total 0.038 | >=1s 0.0174 <=0.1s 0.9826 | cross/self ch 1,10,100s 0.01 0.01 0.05 bg 0.00 0.02 -0.03
+============================== PARAMETERS at the best checkpoint (from the simulated trace header)
+btc s1: kappa*gain 627.6 -> gain 545.9; dark rate (kappa-scaled) 14.93 -> 12.99
+btc s2: kappa*gain 572.5 -> gain 458.8; dark rate (kappa-scaled) 14.91 -> 11.95
+btc s3: kappa*gain 426.9 -> gain 376.5; dark rate (kappa-scaled) 12.69 -> 11.19
+eth s1: kappa*gain 638.7 -> gain 536.5; dark rate (kappa-scaled) 13.03 -> 10.95
+eth s2: kappa*gain 734.9 -> gain 621.7; dark rate (kappa-scaled) 13.61 -> 11.51
+eth s3: kappa*gain 494.2 -> gain 403.8; dark rate (kappa-scaled) 12.46 -> 10.18
+sol s1: kappa*gain 188.2 -> gain 142.4; dark rate (kappa-scaled) 4.95 -> 3.74
+sol s2: kappa*gain 237.0 -> gain 169.6; dark rate (kappa-scaled) 5.47 -> 3.91
+sol s3: kappa*gain 208.7 -> gain 162.3; dark rate (kappa-scaled) 4.76 -> 3.70
+============================== LATEX: data (tab:pc-data)
+BTC & $22{,}206{,}235$ & $5{,}609{,}800$ & $5{,}369{,}573$ & $51.4$ & $64.9$ & $62.1$ & $1.13$ & $41.3$ & $49.8$ & $8.9$ & $0.06$ & $36.8$\\
+   emptying share of top-K CO 0.864; windows 21683/5478/5243; steps/epoch 339
+ETH & $19{,}437{,}854$ & $4{,}829{,}569$ & $4{,}721{,}064$ & $45.0$ & $55.9$ & $54.6$ & $1.14$ & $39.8$ & $49.5$ & $10.6$ & $0.08$ & $37.6$\\
+   emptying share of top-K CO 0.858; windows 18980/4716/4610; steps/epoch 297
+SOL & $9{,}690{,}540$ & $3{,}051{,}672$ & $3{,}243{,}478$ & $22.4$ & $35.3$ & $37.5$ & $1.06$ & $36.0$ & $49.5$ & $14.4$ & $0.07$ & $14.1$\\
+   emptying share of top-K CO 0.436; windows 9460/2980/3167; steps/epoch 148
+============================== LATEX: training (tab:pc-train)
+BTC & 1 & $0.276$ & $-0.715$ & $-0.312$ & $-0.835$ & 9 & $-0.732$ & $2.8$ & $18.1$ & $4.2$\\
+ & 2 & $0.278$ & $-0.790$ & $-0.203$ & $-0.905$ & 11 & $-0.816$ & $3.1$ & $22.7$ & $5.2$\\
+ & 3 & $0.261$ & $-0.876$ & $-0.353$ & $-0.959$ & 12 & $-0.959$ & $2.5$ & $17.2$ & $3.9$\\
+ETH & 1 & $0.398$ & $-0.648$ & $-0.170$ & $-0.697$ & 12 & $-0.697$ & $2.1$ & $13.4$ & $3.1$\\
+ & 2 & $0.254$ & $-0.614$ & $-0.213$ & $-0.650$ & 12 & $-0.650$ & $2.4$ & $19.4$ & $4.4$\\
+ & 3 & $0.360$ & $-0.724$ & $0.004$ & $-0.747$ & 12 & $-0.747$ & $2.2$ & $14.9$ & $3.4$\\
+SOL & 1 & $0.961$ & $-0.495$ & $0.164$ & $-0.665$ & 12 & $-0.665$ & $1.1$ & $8.9$ & $2.0$\\
+ & 2 & $0.863$ & $-0.489$ & $0.070$ & $-0.677$ & 11 & $-0.660$ & $0.9$ & $8.1$ & $1.8$\\
+ & 3 & $0.932$ & $-0.512$ & $0.147$ & $-0.669$ & 12 & $-0.669$ & $1.2$ & $9.1$ & $2.1$\\
+============================== LATEX: prediction (tab:pc-pred)
+BTC & 1 & $-0.911$ & $-4.297$ & $3.386$ & $0.138$ & $0.949$ & $2.55$ & $0.170$ & $29.6$ & $0.0233$\\
+ & 2 & $-0.980$ & $-4.350$ & $3.371$ & $0.112$ & $0.922$ & $1.94$ & $0.150$ & $29.1$ & $0.0242$\\
+ & 3 & $-1.034$ & $-4.381$ & $3.347$ & $0.077$ & $0.987$ & $2.00$ & $0.162$ & $28.4$ & $0.0224$\\
+ & mean & $-0.975\pm0.153$ & $-4.343\pm0.105$ & $3.368\pm0.049$ & $0.109\pm0.076$ & $0.953\pm0.081$ & $2.16\pm0.84$ & $0.161\pm0.025$ & $29.0\pm1.4$ & $0.0233\pm0.0022$\\
+ETH & 1 & $-0.734$ & $-4.355$ & $3.622$ & $0.111$ & $0.931$ & $1.87$ & $0.142$ & $37.4$ & $0.0266$\\
+ & 2 & $-0.689$ & $-4.316$ & $3.626$ & $0.116$ & $0.927$ & $2.12$ & $0.136$ & $37.6$ & $0.0268$\\
+ & 3 & $-0.784$ & $-4.352$ & $3.568$ & $0.117$ & $0.931$ & $1.85$ & $0.120$ & $35.4$ & $0.0274$\\
+ & mean & $-0.736\pm0.118$ & $-4.341\pm0.055$ & $3.605\pm0.081$ & $0.114\pm0.008$ & $0.930\pm0.006$ & $1.95\pm0.38$ & $0.133\pm0.028$ & $36.8\pm2.9$ & $0.0269\pm0.0011$\\
+SOL & 1 & $-0.645$ & $-3.984$ & $3.339$ & $0.085$ & $0.958$ & $1.69$ & $0.168$ & $28.2$ & $0.0499$\\
+ & 2 & $-0.668$ & $-3.980$ & $3.313$ & $0.121$ & $0.881$ & $1.53$ & $0.175$ & $27.5$ & $0.0539$\\
+ & 3 & $-0.654$ & $-3.965$ & $3.311$ & $0.097$ & $0.939$ & $1.84$ & $0.157$ & $27.4$ & $0.0519$\\
+ & mean & $-0.656\pm0.028$ & $-3.976\pm0.025$ & $3.321\pm0.039$ & $0.101\pm0.046$ & $0.926\pm0.100$ & $1.69\pm0.39$ & $0.167\pm0.023$ & $27.7\pm1.1$ & $0.0519\pm0.0049$\\
+============================== LATEX: calibration and sampler (tab:pc-cal)
+BTC & 1 & $38.0$ & 5 & $1.150$ & $77.1$ & $4.9$ & $75.6$ & $0.802$ & $75.6$ & $33$ & $2.99$ & $1.4e+05$ & $0.94$\\
+ & 2 & $20.8$ & 13 & $1.248$ & $64.4$ & $12.5$ & $68.7$ & $0.783$ & $68.8$ & $43$ & $2.35$ & $2.5e+05$ & $1.16$\\
+ & 3 & $26.9$ & 6 & $1.134$ & $76.3$ & $3.7$ & $76.6$ & $0.834$ & $76.6$ & $38$ & $2.60$ & $4.2e+05$ & $1.01$\\
+   target 73.55
+ETH & 1 & $26.5$ & 9 & $1.190$ & $63.7$ & $0.8$ & $63.1$ & $0.794$ & $63.2$ & $34$ & $2.92$ & $6.0e+05$ & $1.00$\\
+ & 2 & $24.9$ & 4 & $1.182$ & $58.5$ & $8.8$ & $57.7$ & $0.764$ & $57.7$ & $36$ & $2.78$ & $7.5e+05$ & $1.08$\\
+ & 3 & $21.5$ & 9 & $1.224$ & $69.1$ & $7.7$ & $67.6$ & $0.816$ & $67.5$ & $38$ & $2.61$ & $5.8e+05$ & $1.01$\\
+   target 64.17
+SOL & 1 & $14.6$ & 5 & $1.322$ & $34.7$ & $1.8$ & $35.0$ & $0.859$ & $35.1$ & $43$ & $2.35$ & $5.1e+05$ & $1.00$\\
+ & 2 & $13.2$ & 4 & $1.397$ & $35.4$ & $0.2$ & $35.5$ & $0.847$ & $35.8$ & $43$ & $2.35$ & $3.2e+06$ & $0.99$\\
+ & 3 & $14.7$ & 6 & $1.285$ & $36.0$ & $1.9$ & $34.5$ & $0.862$ & $34.5$ & $41$ & $2.43$ & $1.7e+06$ & $0.98$\\
+   target 35.33
+============================== LATEX: Fano within sequence (tab:pc-fano)
+BTC & real, within & $61$ & $83$ & $120$ & $159$ & $210$ & $333$ & -- & -- \\
+ & real, pooled & $72$ & $107$ & $183$ & $287$ & $469$ & $960$ & -- & -- \\
+ & model, seed 1 & $28$ ($0.47$) & $34$ ($0.40$) & $41$ ($0.34$) & $45$ ($0.28$) & $46$ ($0.22$) & $42$ ($0.12$) & $0.39$, $0.05$ & $25$ \\
+ & model, seed 2 & $29$ ($0.48$) & $38$ ($0.46$) & $56$ ($0.47$) & $76$ ($0.47$) & $102$ ($0.48$) & $165$ ($0.50$) & $0.42$, $0.23$ & $21$ \\
+ & model, seed 3 & $55$ ($0.90$) & $69$ ($0.82$) & $97$ ($0.81$) & $120$ ($0.75$) & $146$ ($0.69$) & $199$ ($0.60$) & $0.78$, $0.27$ & $36$ \\
+ETH & real, within & $44$ & $60$ & $94$ & $135$ & $196$ & $329$ & -- & -- \\
+ & real, pooled & $66$ & $101$ & $189$ & $312$ & $535$ & $1128$ & -- & -- \\
+ & model, seed 1 & $44$ ($1.01$) & $52$ ($0.87$) & $65$ ($0.70$) & $77$ ($0.57$) & $88$ ($0.45$) & $109$ ($0.33$) & $0.67$, $0.10$ & $23$ \\
+ & model, seed 2 & $41$ ($0.93$) & $52$ ($0.85$) & $73$ ($0.78$) & $94$ ($0.69$) & $119$ ($0.60$) & $154$ ($0.47$) & $0.63$, $0.15$ & $18$ \\
+ & model, seed 3 & $42$ ($0.98$) & $56$ ($0.93$) & $86$ ($0.91$) & $116$ ($0.86$) & $155$ ($0.79$) & $212$ ($0.64$) & $0.66$, $0.20$ & $29$ \\
+SOL & real, within & $32$ & $40$ & $55$ & $74$ & $103$ & $171$ & -- & -- \\
+ & real, pooled & $45$ & $64$ & $111$ & $184$ & $319$ & $697$ & -- & -- \\
+ & model, seed 1 & $30$ ($0.94$) & $33$ ($0.83$) & $38$ ($0.69$) & $43$ ($0.58$) & $49$ ($0.48$) & $53$ ($0.31$) & $0.68$, $0.08$ & $50$ \\
+ & model, seed 2 & $27$ ($0.83$) & $28$ ($0.71$) & $31$ ($0.57$) & $33$ ($0.45$) & $34$ ($0.33$) & $35$ ($0.21$) & $0.59$, $0.05$ & $42$ \\
+ & model, seed 3 & $39$ ($1.22$) & $44$ ($1.10$) & $49$ ($0.90$) & $54$ ($0.74$) & $61$ ($0.59$) & $62$ ($0.37$) & $0.88$, $0.09$ & $52$ \\
+============================== LATEX: counts per second (tab:pc-counts)
+BTC & real & $52.7$ & $0.11$ & $0.65$ & $3.11$ & $5.37$ & $16.00$ & $4.8$ & $7.1$ & $22.8$\\
+ & seed 1 & $75.6$ & $0.34$ & $0.86$ & $2.13$ & $3.17$ & $14.22$ & $0.03$ & $4.1$ & $14.1$\\
+ & seed 2 & $68.7$ & $0.35$ & $0.84$ & $2.18$ & $3.55$ & $11.42$ & $0.02$ & $4.7$ & $15.3$\\
+ & seed 3 & $76.6$ & $0.31$ & $0.81$ & $2.22$ & $3.89$ & $33.48$ & $0.04$ & $6.3$ & $17.4$\\
+ETH & real & $44.6$ & $0.07$ & $0.63$ & $3.23$ & $5.31$ & $15.65$ & $6.8$ & $6.6$ & $22.7$\\
+ & seed 1 & $63.1$ & $0.30$ & $0.79$ & $2.31$ & $4.03$ & $29.87$ & $0.05$ & $6.0$ & $17.5$\\
+ & seed 2 & $57.7$ & $0.29$ & $0.76$ & $2.44$ & $4.21$ & $21.78$ & $0.04$ & $6.0$ & $18.1$\\
+ & seed 3 & $67.6$ & $0.30$ & $0.80$ & $2.37$ & $3.83$ & $20.94$ & $0.07$ & $5.6$ & $17.0$\\
+SOL & real & $37.7$ & $0.00$ & $0.58$ & $3.29$ & $4.82$ & $9.96$ & $14.1$ & $5.7$ & $21.2$\\
+ & seed 1 & $35.0$ & $0.17$ & $0.77$ & $2.57$ & $4.40$ & $25.02$ & $2.55$ & $6.4$ & $19.2$\\
+ & seed 2 & $35.5$ & $0.20$ & $0.79$ & $2.45$ & $4.34$ & $19.97$ & $1.77$ & $6.0$ & $18.3$\\
+ & seed 3 & $34.5$ & $0.14$ & $0.72$ & $2.78$ & $5.30$ & $27.35$ & $3.19$ & $7.5$ & $22.0$\\
+============================== LATEX: stylized facts (tab:pc-sf)
+F1 |ACF r| lags1-10 (≈0) & $0.221$ & $0.006$ & $[0.004,\,0.009]$ & $0.282$ & $0.006$ & $[0.006,\,0.007]$ & $0.129$ & $0.006$ & $[0.005,\,0.007]$\\
+F6 ACF|r| lags1-10 (>0) & $0.193$ & $0.015$ & $[0.009,\,0.020]$ & $0.238$ & $0.024$ & $[0.015,\,0.032]$ & $0.099$ & $0.004$ & $[0.001,\,0.005]$\\
+F8 ACF|r| decay exponent & $0.43$ & $0.35$ & $[0.26,\,0.40]$ & $0.52$ & $0.62$ & $[0.41,\,0.76]$ & $0.16$ & $0.25$ & $[0.19,\,0.30]$\\
+F9 leverage lags1-10 & $0.026$ & $0.001$ & $[-0.000,\,0.002]$ & $0.121$ & $0.002$ & $[-0.004,\,0.005]$ & $0.017$ & $0.001$ & $[-0.001,\,0.003]$\\
+F10 corr(activity,|r|) & $0.62$ & $0.47$ & $[0.43,\,0.51]$ & $0.45$ & $0.59$ & $[0.52,\,0.66]$ & $0.51$ & $0.46$ & $[0.44,\,0.48]$\\
+F2 excess kurtosis (>0) & $107$ & $93$ & $[19,\,200]$ & $13$ & $89$ & $[40,\,172]$ & $15$ & $23$ & $[12,\,35]$\\
+F7 rescaled kurtosis & $231$ & $88$ & $[43,\,129]$ & $105$ & $120$ & $[41,\,253]$ & $250$ & $30$ & $[19,\,42]$\\
+F2 Hill index & $1.69$ & $3.34$ & $[2.09,\,4.00]$ & $6.22$ & $2.73$ & $[2.35,\,3.39]$ & $3.45$ & $2.79$ & $[2.15,\,3.76]$\\
+F3 skewness & $3.39$ & $2.16$ & $[0.85,\,3.30]$ & $0.92$ & $2.43$ & $[-1.60,\,6.99]$ & $0.09$ & $0.38$ & $[-1.09,\,2.72]$\\
+F11 timescale asym (>0) & $-0.011$ & $0.000$ & $[-0.014,\,0.017]$ & $-0.004$ & $0.009$ & $[0.003,\,0.021]$ & $0.000$ & $0.006$ & $[-0.001,\,0.012]$\\
+lag-1 ACF of r & $0.433$ & $0.015$ & $[-0.000,\,0.032]$ & $0.519$ & $0.004$ & $[-0.003,\,0.017]$ & $0.200$ & $0.007$ & $[0.004,\,0.010]$\\
+============================== LATEX: field diagnostics (tab:pc-field)
+BTC & 1 & $0.750$ & $0.935$ & $0.088$ & $+0.396$ & $0.105$ & $+0.307$ & $50$ & $6.7$ & $0.802$ & $0.981$ & $0.001$ & $+0.002$ & $0.000$ & $+0.002$ & $60$ & $1.6$\\
+ & 2 & $0.714$ & $0.958$ & $0.055$ & $+0.308$ & $0.070$ & $+0.128$ & $70$ & $4.4$ & $0.783$ & $0.984$ & $0.000$ & $+0.000$ & $0.000$ & $-0.000$ & $66$ & $0.8$\\
+ & 3 & $0.803$ & $0.951$ & $0.039$ & $+0.397$ & $0.051$ & $+0.046$ & $69$ & $2.8$ & $0.834$ & $0.976$ & $0.000$ & $+0.004$ & $0.000$ & $-0.003$ & $75$ & $0.6$\\
+ETH & 1 & $0.697$ & $0.971$ & $0.048$ & $+0.023$ & $0.080$ & $+0.035$ & $69$ & $5.0$ & $0.794$ & $0.986$ & $0.000$ & $-0.002$ & $0.001$ & $-0.000$ & $71$ & $2.2$\\
+ & 2 & $0.691$ & $0.958$ & $0.024$ & $+0.122$ & $0.064$ & $+0.057$ & $58$ & $3.5$ & $0.764$ & $0.984$ & $0.000$ & $-0.003$ & $0.000$ & $-0.002$ & $58$ & $1.2$\\
+ & 3 & $0.719$ & $0.971$ & $0.033$ & $+0.156$ & $0.046$ & $-0.010$ & $80$ & $1.3$ & $0.815$ & $0.986$ & $0.000$ & $-0.000$ & $0.000$ & $-0.001$ & $85$ & $0.3$\\
+SOL & 1 & $0.849$ & $0.894$ & $0.017$ & $+0.588$ & $0.033$ & $+0.046$ & $83$ & $5.2$ & $0.859$ & $0.956$ & $0.001$ & $-0.003$ & $0.000$ & $-0.001$ & $91$ & $2.9$\\
+ & 2 & $0.765$ & $0.896$ & $0.042$ & $+0.775$ & $0.019$ & $+0.187$ & $79$ & $10.2$ & $0.847$ & $0.957$ & $0.001$ & $+0.002$ & $0.001$ & $+0.004$ & $91$ & $2.4$\\
+ & 3 & $0.836$ & $0.893$ & $0.018$ & $+1.378$ & $0.020$ & $+0.080$ & $81$ & $4.3$ & $0.862$ & $0.950$ & $0.001$ & $+0.004$ & $0.001$ & $-0.008$ & $91$ & $1.7$\\
+   slow-mode cross/self on the real stream (10 s and 100 s modes, channel and background):  1.5733841418638084 39.2286860344894
+   same in the roll-outs:  -0.12830246204406728 0.11120687564400318
+   all modes, roll-outs, |cross/self| max:  0.12830246204406728
+   real: 10ms share 50-83%; >=1s share 1.3-10.2%; <=0.1s 89.8-98.7%; channel in-share 6-44%
+   simulated: 10ms share 58-91%; >=1s share 0.3-2.9%; <=0.1s 97.1-99.7%; channel in-share 4-37%
+figures written to /Users/Ryan/ucl thesis/simulation/paper/figs

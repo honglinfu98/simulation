@@ -1,0 +1,40 @@
+
+========  PREDICTION (per genuine event; mean ± 95% CI over 3 train seeds)  ========
+model                 overall        timeNLL        markNLL             KS         mean_u           tMAE            ACC            PPL
+intf-base        -1.351±0.008   -3.943±0.005    2.592±0.004    0.031±0.009    0.982±0.014    0.036±0.002    0.342±0.001   13.356±0.050
+intf-twin        -1.353±0.018   -3.943±0.005    2.590±0.014    0.029±0.003    0.979±0.039    0.037±0.004    0.343±0.003   13.334±0.183
+intf-full        -1.307±0.038   -3.898±0.046    2.591±0.009    0.027±0.002    1.047±0.072    0.036±0.001    0.342±0.003   13.344±0.126
+
+========  STYLIZED FACTS (rel-err vs real; rollout seeds averaged per checkpoint; mean ± 95% CI over checkpoints)  ========
+model                sim_rate        rate_re        Fano_re        clus_re      retACF_re          cal_k
+intf-base         55.14          0.578          1.543          0.726          0.625          0.917      
+intf-twin               -              -              -              -              -              -    
+intf-full         53.55          0.533          0.714          0.268          0.298          1.000      
+
+--------  Rollout-seed Monte-Carlo sd (mean within-checkpoint sd over 3 rollout seeds)  --------
+intf-base               2.971          0.085          0.061          0.202          0.253          0.000
+intf-twin                   -              -              -              -              -              -
+intf-full               6.184          0.177          0.673          0.177          0.228          0.000
+
+REPORT_FAIL 21 problems:
+  - intf-base-s1: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-base-s1/sf_r1/stylized_facts_intf-base-s1.json
+  - intf-base-s1: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-base-s1/sf_r2/stylized_facts_intf-base-s1.json
+  - intf-base-s1: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-base-s1/sf_r3/stylized_facts_intf-base-s1.json
+  - intf-base-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-base-s2/sf_r1/stylized_facts_intf-base-s2.json
+  - intf-base-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-base-s2/sf_r2/stylized_facts_intf-base-s2.json
+  - intf-base-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-base-s2/sf_r3/stylized_facts_intf-base-s2.json
+  - intf-twin-s1: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-twin-s1/sf_r1/stylized_facts_intf-twin-s1.json
+  - intf-twin-s1: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-twin-s1/sf_r2/stylized_facts_intf-twin-s1.json
+  - intf-twin-s1: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-twin-s1/sf_r3/stylized_facts_intf-twin-s1.json
+  - intf-twin-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-twin-s2/sf_r1/stylized_facts_intf-twin-s2.json
+  - intf-twin-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-twin-s2/sf_r2/stylized_facts_intf-twin-s2.json
+  - intf-twin-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-twin-s2/sf_r3/stylized_facts_intf-twin-s2.json
+  - intf-twin-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-twin-s3/sf_r1/stylized_facts_intf-twin-s3.json
+  - intf-twin-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-twin-s3/sf_r2/stylized_facts_intf-twin-s3.json
+  - intf-twin-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-twin-s3/sf_r3/stylized_facts_intf-twin-s3.json
+  - intf-full-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-full-s2/sf_r1/stylized_facts_intf-full-s2.json
+  - intf-full-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-full-s2/sf_r2/stylized_facts_intf-full-s2.json
+  - intf-full-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-full-s2/sf_r3/stylized_facts_intf-full-s2.json
+  - intf-full-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-full-s3/sf_r1/stylized_facts_intf-full-s3.json
+  - intf-full-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-full-s3/sf_r2/stylized_facts_intf-full-s3.json
+  - intf-full-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/ss2p2i_cbse/eth/intf-full-s3/sf_r3/stylized_facts_intf-full-s3.json

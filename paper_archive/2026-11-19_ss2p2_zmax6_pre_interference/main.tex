@@ -1,0 +1,97 @@
+%File: main.tex  (ICLR 2027 anonymous submission)
+\documentclass{article} % For LaTeX2e
+\usepackage{iclr2027_conference,times}
+
+% Optional math commands from https://github.com/goodfeli/dlbook_notation.
+% Disabled: the paper carries its own notation (see NOTATION.md); loading the
+% dlbook macros risks silent clashes.
+%\input{math_commands.tex}
+
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{graphicx}
+
+% Project packages
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{booktabs}
+\usepackage{bm}
+\usepackage{xspace}
+
+% Macros
+\newcommand{\ssppp}{SS2P2\xspace}
+\newcommand{\sppp}{S2P2\xspace}          % the published model of Chang et al.
+\newcommand{\spppu}{S2P2\xspace}         % our factorized, uncapped benchmark variant
+                                          % (same label by author choice; its ablation
+                                          % status is disclosed in Background)
+\newcommand{\spppub}{S2P2\textsubscript{pub}\xspace} % faithful published configuration
+\newcommand{\nhp}{\textsc{nhp}\xspace}
+
+% Float placement: the experiments section carries six large floats; defaults
+% strand them on trailing float pages.
+\renewcommand{\topfraction}{0.95}
+\renewcommand{\textfraction}{0.05}
+\renewcommand{\floatpagefraction}{0.8}
+
+\title{SS2P2: A Stable State-Space Point Process \\ for Limit-Order-Book Simulation}
+
+% Authors must not appear in the submitted version. They should be hidden
+% as long as the \iclrfinalcopy macro remains commented out below.
+% Non-anonymous submissions will be rejected without review.
+\author{Anonymous authors\\
+Paper under double-blind review}
+
+%\iclrfinalcopy % Uncomment for camera-ready version, but NOT for submission.
+\begin{document}
+
+\maketitle
+
+\input{section/abstract}
+
+\input{section/intro}
+\input{section/background}
+\input{section/method}
+\input{section/experiments}
+\input{section/fano_gap}
+\input{section/wash_trading}
+\input{section/conclusion}
+
+\subsection*{AI use statement}
+% Required by ICLR 2027; does not count toward the page limit.
+We used large language models for five tasks. They helped draft and edit
+the text, including a full prose pass over the submitted version. They
+found related work. They assisted research execution, for example by
+auditing our implementation against the published \sppp{} code and by
+writing the analysis and plotting scripts and the wash-trading detector.
+They drafted sections of the paper. They proved and checked mathematical
+claims, such as the bounds in Section~\ref{subsec:training} and
+Appendix~\ref{sec:appendix}. We reviewed every piece of AI-assisted work
+and take responsibility for the final content, including text, claims, and
+artifacts produced with that assistance.
+
+\subsection*{Reproducibility statement}
+% Recommended by ICLR 2027; does not count toward the page limit.
+% TODO(author): add the code URL once the anonymized repository exists.
+Appendix~\ref{sec:appendix} states the rate-bound propositions with their
+proofs, the calibration protocol with the per-checkpoint multipliers
+$\kappa$, the metric definitions (NLL quadrature, conditional type
+accuracy, expected-time MAE), the order-flow proxy behind the stylized-fact
+battery, the model and training configuration (optimizer, schedule, seeds,
+$z_{\max}$, $\varsigma$ initialization), and the dataset facts (assets,
+splits, event vocabulary, test-event counts). Section~\ref{sec:appx-wash}
+states the wash-trading detector's thresholds and the planting protocol of
+its recall study, and its tables are generated from the detector outputs
+by a script in the submission. Every roll-out is seeded and deterministic.
+Scripts that regenerate every table and figure from the raw results
+accompany the submission.
+
+\bibliography{orderbook_references,references}
+\bibliographystyle{iclr2027_conference}
+
+\appendix
+\input{section/appendix}
+% The wash-trading study (section/wash_trading.tex) moved into the main body
+% on 2026-10-31; section/appx_wash_trading.tex is the superseded appendix
+% version and is no longer input. Tables from scripts/wash/collect_results.py.
+
+\end{document}

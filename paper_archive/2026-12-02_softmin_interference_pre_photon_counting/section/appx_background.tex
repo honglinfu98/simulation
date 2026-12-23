@@ -1,0 +1,85 @@
+\subsection{Backbone reimplementation and the uncapped benchmark variant}
+\label{appx:bg-backbone}
+The published \sppp{} decoder (Section~\ref{sec:background}) uses a
+learnable per-type sharpness $\beta_e$ in
+$\lambda_e=\mathrm{softplus}(\beta_e a_e)/\beta_e$. Each $\beta_e$ reshapes
+the curvature near zero, but the map is asymptotically linear with unit
+slope, so the head carries no explicit output ceiling. Our factorized,
+uncapped benchmark variant shares the operative property of the published
+head, a softplus rate with no explicit ceiling, but its head is factorized
+rather than per-type. It is built on our real-valued reimplementation of
+the backbone. The reimplementation keeps the block structure of the
+published configuration, namely the backward-ZOH input drive, the
+input-dependent dynamics, the post-norm GELU residual readout, the event
+impulses and the left-limit likelihood. It deviates in four respects. The
+states are real and diagonal with log-spaced timescale initialization,
+where the published model uses a complex DPLR spectrum. The skip
+projection is learned, where the published model uses an identity residual
+with diagonal feedthrough. The dynamics gates are conditioned at the end of
+each interval rather than at its start. Between events, inter-layer inputs
+are held at their last-event values. \ssppp{} drops this last deviation
+and reads the layer below at the query time
+(Section~\ref{subsec:model}). It keeps the rest of the backbone, replaces
+the heads, and adds the interference channel to the rate head. It also
+differs in training, since only \ssppp{} trains with carried state
+(Section~\ref{sec:setup}).
+
+\subsection{Extended related work}
+\label{appx:bg-related}
+\paragraph{Neural TPPs for event streams.}
+Neural MTPPs learn history-dependent intensities with recurrent
+\citep{du2016recurrent,Mei2017TheProcess}, attention-based
+\citep{zhang2020self,zuo2020thp}, jump-diffusion \citep{zhang2024njdtpp}, and
+continuous-time state-space \citep{chang2025ctssm} encoders
+\citep[survey:][]{Shchur2021NeuralReview}. \citet{Shi2022StateSimulation}
+specialize neural Hawkes models to LOB streams and evaluate both prediction
+and simulation. The state-space line is evaluated under teacher forcing
+only; it reports the best held-out likelihood on its benchmarks and no
+roll-outs \citep{chang2025ctssm}.
+
+\paragraph{Hawkes modeling of order flow.}
+Parametric Hawkes processes are the classical LOB event model
+\citep{Hawkes1971,Hawkes2018HawkesReview,Jain2024LimitProcess,jain2024review},
+with state-dependent extensions
+\citep{Morariu-Patrichi2022State-dependentModelling}. These models have
+exact stationarity certificates and limited expressiveness. \ssppp{} takes
+the complementary route. It keeps full neural expressiveness and restores
+non-explosiveness with a closed-form rate bound, and the bound is a
+modeling decision rather than a thinning device.
+
+\paragraph{Generative market simulators.}
+Return-level generators synthesize daily or hourly return series, one shot
+from noise or segment by segment \citep{huang2024ftsdiffusion}, and the
+crypto benchmark CTBench scores them by downstream trading utility rather
+than marginal similarity, with order-book data excluded by design
+\citep{ang2026ctbench}. Returns are bounded and stationary, so these models
+never meet the intensity feedback that governs event-level simulation,
+though stylized-fact audits still find that off-the-shelf diffusion and
+GAN generators underestimate kurtosis \citep{soun2026stable}.
+Event-level order-flow generators span GANs
+\citep{li2020stockgan,coletta2021lobgan,coletta2022worldagent}, token-level
+autoregressive state-space models \citep{nagy2023lobs5}, diffusion-guided
+agents \citep{huang2026diga}, and foundation-model-scale transformers
+\citep{mars2025,sood2026tradefm}; agent-based simulators
+\citep{byrd2020abides,frey2023jaxlob} remain the RL workhorse. MarS, the
+closest in ambition, tokenizes inter-order intervals into 16 bins, so it
+has no conditional intensity and no notion of a rate bound. It validates
+roll-outs only over anchored horizons of 5--25 minutes re-seeded from real
+orders and reports no event-rate diagnostic, and its authors note that
+stylized facts alone do not certify simulation quality \citep{mars2025}.
+
+\paragraph{Evaluating simulators.}
+Order-flow generators are scored on distributional realism, through
+stylized facts \citep{cont2001empirical,vyetrenko2020getreal} and through
+the KS/Wasserstein suites of LOB-Bench \citep{nagy2025lobbench}, whose
+authors report error accumulation over long roll-outs.
+\citet{kumar2025f2sp} make a general point for stochastic systems. Any
+metric scored on a single observed path, likelihood included, tests
+fidelity to a realization rather than to the process, and because a proper
+score rewards sharpness, calibration should be checked first as a separate
+gate. Our verified mean-rate calibration and stylized-fact battery play
+that role for closed-loop event streams. \ssppp{} therefore differs from
+the simulators above in two ways. One likelihood-based model is held to
+\emph{both} prediction and closed-loop realism, and the simulated mean
+rate is calibrated and then checked by a full-scale verification roll-out,
+a closed-loop test none of them reports.

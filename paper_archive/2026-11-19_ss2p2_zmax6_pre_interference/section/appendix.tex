@@ -1,0 +1,166 @@
+\section{Technical Appendix}
+\label{sec:appendix}
+
+\subsection{The architectural rate bound}
+\paragraph{Proposition 1 (global ceiling).}
+For the head $g=o\odot\tanh(h_t)$, $z_{\mathrm{raw}}=w^{\!\top}g+b$,
+$z=z_{\max}-\mathrm{softplus}(z_{\max}-z_{\mathrm{raw}})$,
+$\lambda=\varsigma\,\mathrm{softplus}(z)$ with $\varsigma>0$:
+\[
+\lambda(t)\;\le\;\bar\lambda:=\varsigma\,\mathrm{softplus}(z_{\max})
+\]
+for every $h_t$ and every $(W_o,b_o,w,b)$.
+\emph{Proof.} $\mathrm{softplus}(x)>0$ for all $x$, so
+$z=z_{\max}-\mathrm{softplus}(z_{\max}-z_{\mathrm{raw}})<z_{\max}$;
+$\mathrm{softplus}$ is increasing, so
+$\lambda<\varsigma\,\mathrm{softplus}(z_{\max})$.
+
+Three consequences follow. (i) The conditional intensity is globally
+bounded, so for any finite horizon $T$ the compensator satisfies
+$\Lambda(T)\le\bar\lambda T<\infty$ and the process is non-explosive on
+$[0,T]$. (ii) The event count $N(T)$ is stochastically dominated by a
+homogeneous Poisson count with mean $\bar\lambda T$. The process can be
+constructed by thinning a homogeneous Poisson process of rate
+$\bar\lambda$, and thinning only removes points. (iii) $\bar\lambda$ is an
+exact dominating rate for Ogata thinning
+\citep{lewis1979thinning,ogata1981lewis}. The bound gives (i) to (iii)
+and nothing more. Stationarity, ergodicity, and realism remain empirical
+questions.
+
+\paragraph{Proposition 2 (parameter-dependent floor and pre-cap bound).}
+Since $g\in(-1,1)^H$, for fixed trained parameters
+$b-\lVert w\rVert_1<z_{\mathrm{raw}}<b+\lVert w\rVert_1$. Even without
+the cap, therefore, $\lambda\le\varsigma\,\mathrm{softplus}(b+\lVert
+w\rVert_1)$ is a ceiling that can be computed after training. With the
+cap,
+\[
+\lambda\;\ge\;\varsigma\,\mathrm{softplus}\bigl(z_{\max}
+-\mathrm{softplus}(z_{\max}-b+\lVert w\rVert_1)\bigr)\;>\;0,
+\]
+a strictly positive floor that is usually negligible numerically. The
+infimum of the intensity reaches zero only in the limit of unbounded
+parameters, so every fixed trained model has a positive floor. The cap
+adds one thing to the pre-cap bound, independence from the trained
+weights. $z_{\max}$ is chosen by the user and fixed during training, so
+$\bar\lambda$ depends on $\varsigma$ alone.
+
+\subsection{Calibration protocol}
+\label{app:method-calibration}
+The target of each asset is its validation-split rate: $38.27$ ev/s for
+BTC, $47.92$ for ETH, and $23.98$ for SOL. A probe runs 8 sequences of
+$600$\,s under one fixed seed, each warm-started from one of the first 8
+validation windows. We start from $\kappa=1$ and multiply or divide
+$\kappa$ by 4 until the target is bracketed. We then bisect in
+$\log\kappa$ for at most ten steps, until a probe lands within $5\%$ of
+the target. A full-scale validation roll-out must then land within
+$15\%$. It uses 32 sequences from the first 32 validation windows under a
+second fixed seed. If it misses, we recalibrate once with 32-sequence
+probes and verify again. A checkpoint fails calibration if the bracketing
+or the bisection does not converge, or if the second verification misses.
+We exclude failing checkpoints from the simulation comparison and report
+them. Probes and verification use the compensator-inversion sampler.
+Thinning roll-outs reuse the verified $\kappa$ without a second
+verification. Probe seeds are deterministic, so a retried failure
+reproduces its bisection brackets bit for bit. We neither assume nor prove
+that the closed-loop rate is monotone in $\kappa$. It was monotone on every
+\ssppp{} probe ladder we ran.
+
+The calibrated multipliers $\kappa$ for seeds 1, 2 and 3 are as follows.
+\ssppp{}: BTC $0.545/0.569/0.648$, ETH $0.723/0.707/0.582$, SOL
+$0.557/0.595/0.621$. \spppu{}, passing checkpoints only: BTC $0.534$
+(seed 2) and $0.751$ (seed 3), ETH $1.102$ (seed 3). \spppub{}, passing
+checkpoints only: BTC $0.608$ (seed 1) and $0.439$ (seed 2), ETH
+$0.322/0.310/0.439$, SOL $0.534$ (seed 2).
+
+\subsection{Metric definitions}
+\textbf{NLL} is the per-event negative log-likelihood. The compensator is
+integrated by a 32-point log-spaced quadrature over each inter-event gap
+with a horizon of $60$\,s; beyond the grid the intensity is extended at
+its terminal value. \textbf{Type accuracy} is the top-1 accuracy of
+$p(e\mid t^{*})$ evaluated at the \emph{observed} next-event time
+$t^{*}$, so it is accuracy conditional on the observed time.
+\textbf{Expected-time MAE} computes $\hat{\mathbb{E}}[\Delta t]$ by
+survival quadrature on the same log-spaced grid, adds the tail term
+$S(T_{\max})/\lambda(T_{\max})$, clamps the result to
+$[10^{-6},2T_{\max}]$ with $T_{\max}=60$\,s, and reports the mean
+absolute error against the true gap. A streaming evaluator with carried
+state computes all three metrics, with one cold start per genuine stream
+segment, and stops with an error if any test event goes unscored.
+
+\subsection{Stylized-fact construction (order-flow proxy)}
+The models emit event times and types only, so the battery runs on an
+order-flow proxy that we apply in the same way to real and simulated
+streams. Events are bucketed at $1$\,s. Per bucket, the \emph{activity}
+$a_t$ is the total event count, and the \emph{proxy return} $r_t$ is the
+signed count of price-moving events in unit ticks. The price-moving events
+are market orders and best-level inside-spread improvements, counted
+positive on the bid side and negative on the ask side. F0 is the event
+rate. F2 is the Fano factor $\mathrm{Var}/\mathrm{Mean}$ of bucket counts
+aggregated at the scales $\{1,2,5,10,20,50\}$\,s and averaged over
+scales. F1, F3 to F9, and F11 are standard stylized-fact statistics of
+$r_t$: autocorrelation, kurtosis, Hill index, skewness, clustering,
+aggregated kurtosis, power-law decay of the $|r|$ autocorrelation,
+leverage, and timescale asymmetry. F10 is the correlation of $a_t$ with
+$|r_t|$, the activity--volatility relation. None of these are statistics
+of asset price returns, and we label them accordingly.
+
+\subsection{Model and training configuration}
+\label{app:method-training}
+All models share the input embedding, the likelihood, the optimizer, the
+windows, and the number of gradient steps. The input embedding has a
+channel embedding of size 64 and a time embedding of size 64. The
+\sppp{}-family decoders do not use the time embedding, since elapsed time
+enters them only through the decay of the backbone. The models differ in
+the decoder, and only \ssppp{} trains with carried state, by TBPTT with a
+detached state passed between windows. Backbone and decoder hidden size is
+64, with two layers. We train for 12 epochs with AdamW at learning rate
+$2\times10^{-3}$ and weight decay $10^{-6}$, with gradient-norm clipping
+at $0.5$, TF32 matrix multiplies, and no dropout. We halve the learning
+rate after six epochs without validation improvement (ReduceLROnPlateau,
+factor 0.5, patience 5). Each step averages the window loss over 64
+windows of 1024 arrivals at stride 1024. After every epoch we evaluate the
+loss on all validation windows, each started from the initial state, and
+keep the checkpoint with the lowest validation loss. We train three seeds,
+$\{1,2,3\}$. The backbone recursion is evaluated either with a sequential
+per-event loop or with an equivalent Hillis--Steele parallel prefix scan
+\citep{hillis1986scan}.
+
+The \ssppp{} rate head uses $z_{\max}=6$. Its scale $\varsigma$ is
+softplus-parameterized and initialized from the training-split rate, with
+$\varsigma_0=\text{rate}/\ln 2$. The gate bias and the rate bias start at
+zero, and the rate weights are Xavier-uniform with gain $0.5$. Simulation
+uses carried-state roll-outs of $32$ sequences of $600$\,s each, with
+three roll-out seeds. \ssppp{} samples by thinning under the constant
+ceiling $\varsigma\,\mathrm{softplus}(z_{\max})$, and the baselines sample
+by compensator inversion. The \spppub{} port is sized to match the
+benchmark, with $H{=}64$, two layers, and complex state dimension $P{=}64$
+per layer. Its architecture follows the official example configuration
+(\texttt{Int\_Backward\_LLH}, \texttt{relative\_time}, post-norm, GELU),
+and we verified it at the value level against the official classes.
+
+% The efficiency table (tab:speed) now lives in the main text, merged with
+% the calibration outcomes (tables/tab_cal_eff.tex, Section 4.4).
+
+\subsection{Dataset}
+The data are Coinbase BTC-USD, ETH-USD, and SOL-USD trades and Level-2
+book updates, seven days per asset, encoded into $|\mathcal{E}|=62$ atomic
+types ($20+20+2+20$ over LO/CO/MO/IS $\times$ side $\times$ level). The
+genuine test events scored number $3{,}226{,}821$ for BTC,
+$3{,}623{,}575$ for ETH, and $2{,}000{,}638$ for SOL. Trades are attributed
+to book changes by the inter-update timestamp interval and netted against
+liquidity changes at the traded price. Residual decreases are
+cancellations. Multiple atomic events from one update share its timestamp
+and are ordered deterministically: MO, CO, LO, IS, bid before ask, then by
+level. Order sizes are retained in the dataset but unused by the models in
+this paper.
+% AUTHOR ACTION REQUIRED: add exact collection dates and timezone,
+% train/val/test boundaries and per-split event counts, number of genuine
+% segments per asset, timestamp resolution, and data-quality counters
+% (unmatched trades, ambiguous matches, dropped updates).
+
+% Material moved out of the main text to meet the 9-page limit.
+\input{section/appx_intro}
+\input{section/appx_background}
+\input{section/appx_method}
+\input{section/appx_experiments}
+\input{section/appx_conclusion}

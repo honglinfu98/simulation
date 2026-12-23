@@ -165,7 +165,7 @@ This project is licensed under the MIT License — see the [LICENSE](LICENSE) fi
 ```
 @article{fu2026ss2p2,
   title  = {SS2P2: A Stable State-Space Point Process for Limit-Order-Book Simulation},
-  author = {Fu, Honglin},
+  author = {Fu, Honglin and Aste, Tomaso and Xu, Jiahua},
   year   = {2026},
   note   = {Preprint, in preparation}
 }

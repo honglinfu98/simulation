@@ -1,0 +1,41 @@
+\section{Discussion and Conclusion}
+\label{sec:conclusion}
+
+\ssppp{} puts three things in one decoder: a rate with a closed-form
+ceiling, a signed channel through which pairs of arrivals reinforce or
+cancel, and marks that cannot change the total rate. Training it on the
+function that the sampler evaluates, with an exact compensator per gap and
+carried state, gave on ETH a better likelihood than every baseline and
+than our earlier configuration, rescaled gaps that are close to
+exponential, and, on the checkpoint that calibrates, closed-loop count
+dispersion within a factor of three of real order flow from 1 to 50\,s,
+where the earlier configuration was low by an order of magnitude at the
+long end.
+
+The same experiments set the limits of the claim. The dispersion gain
+belongs to the looser cap and the training, since the no-channel arm
+shares it. The channel carries a large signal on real histories, where
+direction persists beyond what the mark head predicts, and almost none in
+the model's own samples, where by construction it has mean zero; until the
+sampled marks reproduce that persistence, the channel is a diagnostic of
+what the marks miss more than a source of dispersion. And at $z_{\max}=14$
+the closed-loop rate is steep in the calibration constant, so only one of
+three seeds passes a verification that the earlier configuration passed
+on nine of nine checkpoints. The ceiling keeps every roll-out finite; it does not make the mean
+rate easy to set.
+
+Three further limits apply. The model of Section~\ref{sec:method} has
+been trained on one asset and one venue; BTC and SOL are covered only by
+the earlier configuration (Appendix~\ref{sec:experiments}). We score
+order-flow statistics, not price paths. The baselines were not retrained
+under the quadrature likelihood. The next steps are a sweep of the cap
+under the new training, a mark head that reads the channel state, and the
+remaining assets. Two results in the appendix bear on the same questions
+from another side. A moment-fitted linear ground reaches comparable
+dispersion on three assets with $\kappa\approx1$ on every checkpoint, at
+the cost of the ceiling (Appendix~\ref{sec:fano-gap}), and the fitted
+compensator of the earlier configuration supports wash-trading queries on
+Kraken order flow (Appendix~\ref{sec:appx-wash}).
+Appendix~\ref{sec:photon} specifies a variant, not yet trained, whose rate
+has the photon-counting form throughout and whose compensator is exact.
+\label{end:main}

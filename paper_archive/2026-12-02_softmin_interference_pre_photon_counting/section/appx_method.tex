@@ -1,0 +1,33 @@
+% Material moved from section/method.tex to meet the 9-page limit.
+% The training configuration and the calibration probes/verification text
+% were merged into "Model and training configuration" and "Calibration
+% protocol" above (labels app:method-training, app:method-calibration).
+% The raw record format and the event-construction figure (fig:graph_infer)
+% are in section/appx_data.tex.
+
+\subsection{Carried-state simulation: why not re-encode}
+\label{app:method-sim}
+Carried-state roll-outs advance the backbone state with each simulated
+arrival at $O(1)$ cost. Re-encoding only the last $W$ arrivals would cost
+$O(W)$ per arrival and let older history act only through them.
+
+The thinning sampler of Section~\ref{subsec:simcal} is batched without
+losing exactness. Every sequence keeps its own clock. In one step each
+sequence draws a block of consecutive candidate times at rate
+$\kappa\bar\lambda$, evaluates the rate at all of them in one query from
+its state after the last arrival, and takes the first accepted candidate
+as its next arrival. The later candidates of the block are discarded,
+which is valid because a Poisson candidate process can be restarted at any
+time, in particular at an arrival. A sequence with no acceptance continues
+from its last candidate. The block size adapts to about three expected
+acceptances. As a check, streams drawn in this way from a randomly
+initialized model have rescaled gaps, computed with the quadrature of the
+likelihood, that pass a Kolmogorov--Smirnov test against the unit
+exponential at the $1\%$ level.
+
+\subsection{The \sppp{} rate lacks (P1)--(P3)}
+\label{app:method-s2p2-lacks}
+The \sppp{} softplus rate has none of the properties (P1)--(P3) of
+Section~\ref{subsec:simcal}. Its only bound comes from the LayerNorm on
+$h_t$ and grows with the trained weights. Rescaling it by $\kappa$ changes
+no single parameter. Its slope tends to one as the rate grows.

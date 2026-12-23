@@ -1,0 +1,54 @@
+\section{Introduction}
+\label{sec:intro}
+
+A limit order book (LOB) evolves through a continuous-time stream of order
+placements, cancellations, and trades. A generative model of this stream
+serves two purposes. In \emph{prediction} it scores the time and type of
+the next event given the history. In \emph{simulation} it rolls forward on
+its own samples and should reproduce the stylized facts of real order
+flow: calibrated event rates, burst--lull clustering, and heavy tails
+\citep{cont2001empirical}. Scoring the observed stream tests fidelity to
+one realization. Simulation tests whether the model has learned the
+process \citep{kumar2025f2sp}, which is harder, and which is what
+market-making world models, agent training, and counterfactual analysis
+need \citep{mars2025,nagy2025lobbench}.
+
+Neural MTPPs \citep{du2016recurrent,Mei2017TheProcess,Shchur2021NeuralReview}
+predict well. The continuous-time state-space model \sppp{}
+\citep{chang2025ctssm} reports state-of-the-art held-out likelihood on
+standard event-sequence benchmarks, but only under teacher forcing. Under
+our protocol, our factorized, uncapped \spppu{} benchmark variant
+(Section~\ref{sec:background}) fails as a simulator in two ways. The first
+is instability. The self-excitation that wins one-step likelihood
+compounds in closed loop, where each sampled event raises the intensity,
+and with no rate bound the roll-outs drift hot. The second is failed
+calibration. The standard patch rescales the intensity to the real rate,
+and most \spppu{} checkpoints, including every one on one asset, respond
+so sharply to the rescaling that our procedure finds no multiplier that
+passes verification.
+
+\ssppp{} keeps our \spppu{} backbone and changes its heads and its
+training. Throughout, \emph{stable} means that the conditional intensity
+is globally bounded by an architectural constant, so finite-horizon event
+counts are stochastically dominated by homogeneous Poisson counts and
+roll-outs cannot explode. This implies neither stationarity, ergodicity,
+nor realism, which we assess empirically. Our contributions:
+\begin{enumerate}
+\item \textbf{Stable-by-construction heads}: a softmin-bounded rate head
+  whose closed-form ceiling is an exact thinning bound, times a soft-max
+  mark head that is rate-neutral at a fixed state.
+\item \textbf{Carried-state training and simulation}: TBPTT on contiguous
+  windows reduces the cold-start mismatch with roll-outs, which carry the
+  state at $O(1)$ cost per arrival.
+\item \textbf{Verified post-hoc rate calibration}: a scalar root-find,
+  for any decoder, that preserves mark ratios per state, keeps
+  \ssppp's ceiling exact, and must pass a full-scale roll-out.
+\item \textbf{Wash-trading detection from the fitted compensator}: the
+  per-event and per-subset rescaled gaps of \ssppp{} carry a catalogue of
+  seven probabilistic queries, evaluated on the realized path together
+  with differential 3S statistics, and a 14-day Kraken study of ten pairs
+  screened as wash candidates and three controls recovers the planted
+  millisecond practices and surfaces periodic insert-then-own-fill
+  shapes, clocked volume bots and one-sided sweeps on the thin pairs
+  (Section~\ref{sec:appx-wash}).
+\end{enumerate}

@@ -1,0 +1,84 @@
+\section{Background and Related Work}
+\label{sec:background}
+
+\paragraph{Marked temporal point processes.}
+An MTPP models a sequence of events $\mathcal{H}_T=\{(t_i,e_i)\}_{i=1}^{N_T}$,
+each with a time $t_i$ and a type $e_i\in\mathcal{E}$, through per-type
+conditional intensities $\lambda_e(t\mid\mathcal{H}_t)$. The total intensity
+is $\lambda(t)=\sum_{e}\lambda_e(t)$, the mark distribution is
+$p(e\mid t)=\lambda_e(t)/\lambda(t)$, and the compensator is $\Lambda$. The
+log-likelihood is
+\[
+\log\mathcal{L}
+=\sum_i \Bigl[\log\lambda(t_i)+\log p(e_i\mid t_i)\Bigr]-\Lambda(T),
+\qquad
+\Lambda(t)=\int_0^t\!\lambda(u\mid\mathcal{H}_u)\,du .
+\]
+Ogata thinning \citep{lewis1979thinning,ogata1981lewis} needs a dominating
+rate $\bar\lambda\ge\lambda(t)$. The \sppp{} authors avoid thinning because
+its dominating-rate and sampling-boundary hyperparameters ``can exacerbate
+bias'' \citep{chang2025ctssm}. The exact ceiling of \ssppp{} removes that
+objection.
+
+\paragraph{The \sppp{} backbone.}
+\sppp{} \citep{chang2025ctssm} stacks $L$ latent-linear-Hawkes/SSM layers.
+Each layer has a diagonal state, is discretized between events by a
+zero-order hold (ZOH), and applies LayerNorm \citep{ba2016layernorm} after
+the residual connection:
+\[
+x^{(\ell)}_{t'}=\bar A^{(\ell)} x^{(\ell)}_{t}
++(\bar A^{(\ell)}\!-\!I)\tilde B^{(\ell)} h^{(\ell-1)}
+\bigl[+\tilde E^{(\ell)}\alpha\ \text{at an event}\bigr].
+\]
+The output is $h_t:=h^{(L)}(t)\in\mathbb{R}^{H}$. The published decoder
+reads $\lambda_e=\mathrm{softplus}(\beta_e a_e)/\beta_e$ with $a=Wh_t+b$, a
+learnable sharpness $\beta_e$, and unit asymptotic slope, so it has no
+explicit ceiling.
+
+Our benchmark variant, which we call \emph{factorized, uncapped}, is also
+free of a ceiling. It decodes a scalar total rate
+$\lambda=\mathrm{softplus}(w^{\!\top}h_t+b)$ from one half of $h_t$ and a
+soft-max mark head from the other. Its backbone is our reimplementation and
+keeps the published block structure (Appendix~\ref{appx:bg-backbone}). It
+differs from the published backbone in four choices. The diagonal states
+are real, with log-spaced timescale initialization, where the published
+model uses complex DPLR states. The skip connection is a learned
+projection, where the published model uses an identity residual with
+diagonal feedthrough. The dynamics gates are conditioned at the end of each
+interval rather than at its start. Between events, each layer holds its
+input from the layer below at the value it had at the last event.
+\ssppp{} keeps this backbone through $h_t$ and replaces only the heads. It
+is also the only model that trains with carried state
+(Section~\ref{sec:setup}).
+
+\paragraph{Related work.}
+Neural MTPPs encode history with recurrent networks
+\citep{du2016recurrent,Mei2017TheProcess}, attention
+\citep{zhang2020self,zuo2020thp}, jump diffusions
+\citep{zhang2024njdtpp}, and state-space models
+\citep{chang2025ctssm} \citep[survey:][]{Shchur2021NeuralReview}.
+\citet{Shi2022StateSimulation} evaluate neural Hawkes models of the LOB on
+both prediction and simulation. Parametric order-flow Hawkes models
+\citep{Hawkes1971,Hawkes2018HawkesReview,Jain2024LimitProcess,jain2024review}
+and their state-dependent extensions
+\citep{Morariu-Patrichi2022State-dependentModelling} come with exact
+stationarity certificates but limited expressiveness. \ssppp{} keeps the
+expressiveness of a neural encoder and restores non-explosiveness through a
+closed-form rate bound. Work at the level of returns
+\citep{huang2024ftsdiffusion,ang2026ctbench,soun2026stable} concerns
+bounded, stationary returns and has no intensity feedback. Event-level
+generators include GANs
+\citep{li2020stockgan,coletta2021lobgan,coletta2022worldagent},
+autoregressive state-space models \citep{nagy2023lobs5}, diffusion-guided
+agents \citep{huang2026diga}, foundation-scale transformers
+\citep{mars2025,sood2026tradefm}, and agent-based simulators
+\citep{byrd2020abides,frey2023jaxlob}. The closest of these in ambition,
+MarS, tokenizes inter-order intervals, so it has neither a conditional
+intensity nor a rate bound (Appendix~\ref{appx:bg-related}). Simulators are
+scored on stylized facts \citep{cont2001empirical,vyetrenko2020getreal} and
+on the KS and Wasserstein suites of LOB-Bench, whose authors report that
+errors accumulate over long roll-outs \citep{nagy2025lobbench};
+\citet{kumar2025f2sp} argue that calibration should be checked first and
+separately. We hold one likelihood-based model to both prediction and
+closed-loop realism, and, unlike these simulators, we verify its calibrated
+mean rate with a full-scale roll-out.

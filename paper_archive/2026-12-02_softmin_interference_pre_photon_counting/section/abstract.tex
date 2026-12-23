@@ -1,0 +1,30 @@
+\begin{abstract}
+A generative model of limit-order-book (LOB) order flow has two jobs: to
+score the time and type of the next event given the history, and to roll
+forward on its own samples without leaving the real process. Neural point
+processes do the first well, but in closed loop their self-excitation
+compounds, and a decoder without a rate bound has no exact sampler. The
+Stable State-Space Point Process (\ssppp{}) is a decoder on the \sppp{}
+state-space backbone with three parts. A softmin-bounded rate head has a
+closed-form intensity ceiling, so event counts over any finite horizon are
+dominated by a Poisson count and thinning under the ceiling is exact. An
+interference channel adds to the rate the squared length of a small signed
+state into which each arrival deposits a learned amplitude. Flow in one
+direction adds before the square and balanced flow cancels, a pairwise
+effect that no sum over single arrivals expresses, and centering each
+deposit by the mark head's prediction makes the pairwise terms mean-zero on
+the model's own samples. A soft-max mark head leaves the total rate
+unchanged at a fixed state. Training integrates the compensator of every
+gap by quadrature on the same function that the sampler evaluates, and
+carries the state across windows. On Coinbase ETH order flow, \ssppp{}
+lowers the test NLL from $-0.87$ for our earlier configuration and $-0.84$
+for the best baseline to $-1.31$, and the KS distance of its rescaled gaps
+from $0.21$ to $0.03$. Its calibrated roll-outs have a Fano factor of event
+counts within $0.9$ to $2.7$ times the real one at scales from 1 to
+50\,s, where the earlier configuration was $13$ times too low at 50\,s.
+Three limits qualify these results. An arm without the channel predicts
+slightly better and also closes the dispersion gap, the channel is large on
+real histories and nearly inert in the model's own samples, and at the
+looser cap only one of three training seeds passes verified rate
+calibration. We report the diagnostics that expose each of them.
+\end{abstract}

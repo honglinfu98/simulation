@@ -1,0 +1,69 @@
+
+################ UNCENTRED btc seed 1
+3908747 arrivals, 96 sequences of 600 s, rate 67.86 ev/s, kappa 1, kappa s 199.29, mu = kappa s d 5.83 ev/s
+1  nu = mean m_i 0.9126   1/(1-nu)^2 130.8   mu/(1-nu) 66.69 ev/s   mean 1/(1+|psi|^2) at arrivals 0.0037
+   m_i: variance 0.180, sd 0.424, share below zero 0.003, quantiles 0.1% -0.06  1% 0.12  10% 0.39  50% 0.93  90% 1.33  99% 2.35  99.9% 3.58
+   first-order parts of m_i: own energy kappa s |jump|^2/(1+E): mean 0.123 variance 0.079;  interference kappa s 2 psi.jump/(1+E): mean 0.7921 variance 0.207;  covariance -0.052
+   share of the released energy by memory (channel + background):
+     memory s      1e-06     1e-05     1e-04     1e-03     1e-02     1e-01     1e+00     1e+01     1e+02
+     share        0.0000    0.0000    0.0002    0.0053    0.9435    0.0162    0.0033    0.0027    0.0288
+     memories of 1 s and longer release 0.0348 of the energy, i.e. nu_slow = 0.0317
+2  Fano factor by window; 'Hawkes' = linear Hawkes process with this nu and this split over memories
+    window s    within    pooled    Hawkes  within/Hawkes
+        0.01      58.6      58.6       8.2           7.12
+         0.1     526.2     526.2      41.6          12.65
+           1    2395.7    2393.0      69.5          34.47
+           2    3410.2    3401.3      72.7          46.94
+           5    4984.0    4948.8      76.1          65.50
+          10    5977.1    5890.1      79.2          75.48
+          20    6338.0    6152.0      83.6          75.81
+          50    6334.9    5870.2      93.0          68.13
+         100    5189.2    4450.8     103.2          50.26
+3  terms of (1-nu) N = mu T + X - dS + M, each divided by E(N); their sum / (1-nu)^2 is the Fano factor
+   white part of vX (variance of m_i, what vX would be if the m_i were uncorrelated): 0.180
+    window s     Fano      vM       vX       vS  2c(M,X)  -2c(M,S)  -2c(X,S)      sum  sum/(1-nu)^2   mean M
+           1   2395.7   0.955   54.929   11.496    0.032    -0.968   -48.135   18.309        2395.7    0.014
+           2   3410.2   0.939   72.991   13.159    0.222    -0.919   -60.330   26.062        3410.2    0.028
+           5   4984.0   0.935  101.550   16.406    0.183    -0.881   -80.101   38.090        4984.0    0.070
+          10   5977.1   0.912  120.274   18.617    0.305    -0.804   -93.624   45.680        5977.1    0.140
+          20   6338.0   0.891  127.937   19.862    0.261    -0.754   -99.759   48.438        6338.0    0.280
+          50   6334.9   0.870  128.906   19.959   -0.796    -0.315  -100.209   48.414        6334.9    0.700
+         100   5189.2   0.886  105.100   16.035   -1.510    -0.048   -80.803   39.658        5189.2    1.400
+4  stored arrivals an arrival adds (m_i) against what preceded it
+   by the gap since the previous arrival (s)
+                      bin  arrivals  mean m_i   sd m_i     bg own     ch own     interf  1/(1+E)
+               0 to 1e-05    0.0553     1.047     0.25  2.857e-02  7.267e-03   4.28e+00   0.0020
+          1e-05 to 0.0001    0.2660     1.031     0.30  3.959e-02  7.145e-03   4.26e+00   0.0021
+          0.0001 to 0.001    0.3558     0.947     0.42  1.006e-01  6.773e-03   4.06e+00   0.0029
+            0.001 to 0.01    0.1840     0.771     0.47  2.257e-01  6.582e-03   1.75e+00   0.0061
+              0.01 to 0.1    0.0882     0.699     0.44  6.566e-01  6.683e-03   1.73e-01   0.0064
+                 0.1 to 1    0.0507     0.788     0.60  7.915e-01  6.818e-03   3.10e-02   0.0064
+   by the number of arrivals in the preceding 0.01 s, in units of its mean 0.68
+                      bin  arrivals  mean m_i   sd m_i     bg own     ch own     interf  1/(1+E)
+         0 to 0.25 x mean    0.1390     0.732     0.51  7.059e-01  6.732e-03   1.21e-01   0.0064
+            1 to 2 x mean    0.0780     0.727     0.56  2.793e-01  6.564e-03   6.97e-01   0.0071
+            2 to 4 x mean    0.0487     0.642     0.50  1.797e-01  6.505e-03   8.43e-01   0.0074
+            4 to 8 x mean    0.0709     0.685     0.50  1.584e-01  6.529e-03   1.31e+00   0.0072
+           8 to 16 x mean    0.0548     0.972     0.57  2.043e-01  6.664e-03   3.32e+00   0.0051
+         16 to inf x mean    0.6087     1.020     0.29  5.991e-02  7.009e-03   4.54e+00   0.0018
+   by the number of arrivals in the preceding 1 s, in units of its mean 67.86
+                      bin  arrivals  mean m_i   sd m_i     bg own     ch own     interf  1/(1+E)
+         0 to 0.25 x mean    0.0908     0.492     0.24  4.674e-01  6.723e-03   3.11e-01   0.0059
+       0.25 to 0.5 x mean    0.1348     0.608     0.35  4.020e-01  6.659e-03   4.84e-01   0.0066
+          0.5 to 1 x mean    0.0739     0.807     0.56  2.993e-01  6.584e-03   7.56e-01   0.0085
+            1 to 2 x mean    0.0499     0.955     0.62  2.077e-01  6.593e-03   1.14e+00   0.0083
+            2 to 4 x mean    0.0379     1.026     0.54  1.645e-01  6.759e-03   1.75e+00   0.0063
+            4 to 8 x mean    0.0393     1.086     0.41  1.105e-01  7.062e-03   2.40e+00   0.0048
+           8 to 16 x mean    0.0708     1.090     0.32  1.023e-01  7.158e-03   3.35e+00   0.0031
+         16 to inf x mean    0.5027     1.035     0.31  8.066e-02  6.953e-03   5.07e+00   0.0012
+   by the number of arrivals in the preceding 10 s, in units of its mean 678.60
+                      bin  arrivals  mean m_i   sd m_i     bg own     ch own     interf  1/(1+E)
+         0 to 0.25 x mean    0.0666     0.494     0.24  3.183e-01  6.705e-03   3.01e-01   0.0066
+       0.25 to 0.5 x mean    0.1831     0.628     0.35  3.882e-01  6.693e-03   5.86e-01   0.0068
+          0.5 to 1 x mean    0.0766     0.890     0.58  3.074e-01  6.640e-03   8.64e-01   0.0087
+            1 to 2 x mean    0.0674     1.075     0.56  1.140e-01  6.932e-03   6.99e-01   0.0077
+            2 to 4 x mean    0.0933     1.120     0.31  4.418e-02  7.469e-03   1.69e+00   0.0036
+            4 to 8 x mean    0.1664     1.051     0.18  2.990e-02  7.208e-03   5.07e+00   0.0012
+           8 to 16 x mean    0.3037     0.997     0.40  1.381e-01  6.684e-03   5.17e+00   0.0010
+         16 to inf x mean    0.0428     0.961     0.35  2.930e-01  6.630e-03   7.74e+00   0.0006
+FANO_TERMS_DONE

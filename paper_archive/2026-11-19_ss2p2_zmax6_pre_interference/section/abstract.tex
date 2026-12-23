@@ -1,0 +1,30 @@
+\begin{abstract}
+A generative model of limit-order-book (LOB) order flow has two jobs: to
+score the time and type of the next event given the history, and to roll
+forward on its own samples without leaving the real process. The
+State-Space Point Process (\sppp{}) does the first well, but a decoder
+built on its backbone with no rate bound drifts or explodes in closed loop,
+and the usual repair, rescaling the intensity to the measured rate, fails
+on six of its nine checkpoints. We keep the backbone and replace only the
+output heads. The Stable State-Space Point Process (\ssppp{}) uses a
+softmin-bounded rate head and a soft-max mark head. The rate head has a
+closed-form intensity ceiling, so the event count over any finite horizon
+is stochastically dominated by a homogeneous Poisson count and roll-outs
+cannot explode; the same ceiling is an exact dominating rate for thinning.
+The mark head is rate-neutral at a fixed state, so the choice of the next
+event type leaves the total rate unchanged. On Coinbase BTC, ETH and SOL
+order flow, against six baselines with three training seeds each,
+\ssppp{} attains the best NLL and type accuracy on two of three assets
+(SOL NLL 0.27 vs.\ 0.38) and ties \nhp{} on the third. It passes verified
+rate calibration on all nine checkpoints, where the uncapped \sppp{} fails
+on six, and leads five of twelve stylized facts in closed-loop roll-outs.
+The compensator of the fitted model also yields per-event and per-subset
+rescaled gaps, on which we evaluate a catalogue of seven probabilistic
+wash-trading queries together with differential 3S statistics; a 14-day
+Kraken study of ten pairs screened as wash candidates and three controls
+recovers the planted millisecond practices and surfaces periodic
+insert-then-own-fill shapes, clocked volume bots and one-sided sweeps on
+the thin pairs (Section~\ref{sec:appx-wash}). A likelihood-trained model
+that predicts accurately and simulates within a verified protocol is a
+usable foundation for market-making world models and agent training.
+\end{abstract}

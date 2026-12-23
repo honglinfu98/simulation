@@ -1,0 +1,139 @@
+% Moved from Methods 3.1-3.2 on 2026-11-19 when the main text was cut to
+% ten pages; Section 3.1 keeps a one-paragraph summary. The old pipeline
+% figure (figs/pipeline.png) is not included: it draws the two events of
+% one book update as separate arrivals and has no vector source to fix.
+%
+% 2026-11-25: the event construction below is the "book rules"
+% (rules="book" in volume_set_mtpp/process/event_construction_chunked.py,
+% checked by scripts/verify_event_book.py, tests/test_event_book_rules.py).
+% AUTHOR ACTION REQUIRED: every result in the paper was produced with the
+% earlier construction (62 types), which the last paragraph of the
+% subsection describes. Section 3.1, Section 3.2 (62 x 62 pairs, 186
+% amplitudes, 61,433 parameters, untyped arrivals) and the experiments
+% still state that vocabulary. Once models are retrained on book-rule
+% events, update those passages and cut the last paragraph.
+
+\subsection{Data collection}
+\label{app:data}
+\label{subsec:data-collector}
+We obtain full-depth Level-2 order-book records and trades for the Coinbase
+BTC-USDT, ETH-USDT, and SOL-USDT spot markets for 1--7 January 2026 from
+\citet{cd}, which redistributes the \citet{Kaiko2025TheKaiko} feed as one
+file per asset and UTC day. A book record is stamped to the microsecond.
+It is either a snapshot of the whole book or an update that sets the
+aggregate resting size at the listed prices, where a size of zero removes
+the level. A trade carries a price, a size, an aggressor side, and a
+millisecond timestamp.
+
+\subsection{Event construction: the book rules}
+\label{subsec:event-construction}
+We call our construction the \emph{book rules}, after the property that
+defines it: every change of the book between two snapshots is exactly one
+event. Applied to the book in the way an exchange applies orders, the
+events therefore reproduce it. A limit order or an inside-spread order
+adds its size at its price, and a cancel order or a market order removes
+its size. A type $e=(c,s,\delta)\in\mathcal{E}$ has a class
+$c\in\{\text{LO},\text{CO},\text{MO},\text{IS}\}$, a side $s\in\{b,a\}$,
+and a level $\delta$. Figure~\ref{fig:graph_infer} shows the three
+questions that assign the class, and the paragraphs below give each rule.
+
+\paragraph{Records.}
+For each asset and day we replay the book records on a full-depth book. A
+snapshot replaces the book. A day file opens with update rows, and until
+its first snapshot, 2--10\,s into the day, the book holds only the prices
+touched so far, so we write no events for these rows. All update rows that
+share a timestamp $t_j$ form one \emph{record}. For a price $p$ on side
+$s$, let $v^-$ and $v^+$ be the resting size before and after the record,
+and let $d\ge0$ be the sum of the decreases that the rows of the record
+show at $p$. When the size falls in one row and rises in another, $d$
+exceeds $v^--v^+$.
+
+\paragraph{Trades.}
+Every trade is one \emph{market order} (MO) with $\delta=1$ on the side
+whose resting volume it consumed: a sell consumes the bid and a buy
+consumes the ask. A trade is stamped to the millisecond and a book row to
+the microsecond, so the row that shows a fill usually follows the stamp of
+its trade. We therefore write a trade in the first record at or after its
+stamp whose rows show a decrease at its price on its side, and we net it
+against that decrease. The trades of a record are netted in stamp order,
+each for at most the part of $d$ that the earlier ones leave. If a trade
+is larger than that part, the rest of its size is netted against the
+decreases at its price in later records, for up to 10\,ms after its stamp.
+A trade that meets no decrease within 10\,ms is written, without netting,
+in the first record after the wait. A record that holds a snapshot and the
+last record of the day write the trades that are still waiting, also
+without netting. We write $m\ge0$ for the trade volume netted at $p$ in
+the record, so that $m\le d$.
+
+\paragraph{Book changes.}
+The change at $p$ that trades do not explain is $r=v^+-v^-+m$, and each
+price with $r\ne0$ gives one event of size $|r|$. If $r<0$, the event is a
+\emph{cancel order} (CO). If $r>0$, it is an \emph{inside-spread order}
+(IS) when $p$ lies strictly between the best bid and the best ask of the
+book after the previous record, and a \emph{limit order} (LO) otherwise. A
+level that the record empties is treated like any other decrease, so a
+full cancellation is a CO. A price that is empty before and after the
+record but traded within it has $r=m>0$ and gives the addition that the
+trade consumed.
+
+\paragraph{Levels.}
+For an LO or a CO, $\delta$ is the rank of $p$ on its side after the
+record, with $\delta=1$ the best quote. A CO that empties its level has no
+rank after the record and takes the rank that the price held before it.
+For an IS, $\delta$ is the improvement of $p$ over the previous best quote
+on its side in ticks of $0.01$, rounded to the nearest tick. An event with
+$\delta\le K=10$ has the type $(c,s,\delta)$. An LO or a CO at a price
+ranked beyond the $K$-th level, and an IS that improves the quote by more
+than $K$ ticks, has the \emph{out-of-$K$} type of its class and side. In
+the rare record that inserts more than $K$ prices inside the spread, those
+ranked beyond the $K$-th level are out-of-$K$ limit orders. The vocabulary
+has $6K$ types of LO, CO, and IS with $\delta\le K$, two types of MO, and
+six out-of-$K$ types, so $|\mathcal{E}|=6K+8=68$.
+
+\paragraph{Arrivals.}
+Each record that carries events is one arrival at its timestamp $t_i$, and
+every event has a type. The backbone input averages the embeddings of the
+arrival's types, the mark term scores its first type $e_i$ in vocabulary
+order (LO, CO, MO, IS; bid before ask; then level; the out-of-$K$ types
+last), and a simulated arrival carries one type. Rates, windows, and
+test-event counts are counts of arrivals. We split each day's arrivals
+chronologically 70/15/15\% into training, validation, and test, and
+discard the first 1025 arrivals of validation and of test, which is one
+window plus its target.
+
+\paragraph{Check by replay.}
+We verify the defining property on full days. A second book starts from
+each snapshot and changes only through the events: an LO or an IS adds its
+size at its price, and a CO or an MO removes its size. At the end of every
+timestamp we compare it with the book that the raw records give. The
+comparison is cumulative, because a change that the events miss keeps the
+two books apart until the next snapshot. On 1 January 2026 the ten best
+prices per side agree at $100.0000\%$ of timestamps for BTC,
+$100.0000\%$ for ETH, and $99.9998\%$ for SOL, and the sizes at those
+prices agree as well at $100.0000\%$, $99.9997\%$, and $99.9905\%$
+($3{,}859{,}166$, $3{,}231{,}988$, and $1{,}238{,}053$ arrivals). The
+remaining differences arise when a cancellation reaches the book at the
+price of a trade between the trade's stamp and its fill. The cancellation
+then takes the place of the fill in one record and the fill appears as a
+cancellation in a later one, with the sizes preserved.
+
+\paragraph{Construction behind the reported results.}
+% Figures in this paragraph: audit of 2026-11-22 on raw Coinbase data
+% (1 and 5 January 2026, three assets) and the builds of 1 January 2026.
+The experiments in this paper were run on events built with an earlier
+construction, which differs from the book rules in four points. (i)~A
+change that emptied a level gave no event, because the price has no rank
+in the updated book. This rule dropped $80$--$85\%$ of the cancellations
+within the top ten levels for BTC and ETH and $12$--$28\%$ for SOL on 1
+and 5 January 2026. (ii)~Each row was a record of its own, and a row that
+repeated the previous timestamp gave no event. (iii)~A trade was assigned
+to the record at $t_j$ when its stamp lay in $(t_{j-1},t_j]$ and netted
+against a decrease at its price in that record only, and identical trades
+within one interval counted once. (iv)~An LO or a CO beyond the $K$-th
+level was not written, and an IS that improved the quote by more than $K$
+ticks had no type, so the vocabulary had $6K+2=62$ types
+(Section~\ref{subsec:data}). A record whose only events were such
+improvements stayed as an untyped arrival, which advances the state and
+adds compensator mass but has no mark. Under that construction ETH has
+$1{,}428{,}087$ arrivals on 1 January 2026.
+\input{exhibits/event_construction}

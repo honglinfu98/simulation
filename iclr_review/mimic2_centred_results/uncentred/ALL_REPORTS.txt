@@ -1,0 +1,300 @@
+mimic2: memories 1e-6 1e-5 1e-4 1e-3 1e-2 1e-1 1 10 100 s (channel and background), rollouts by thinning, book-rule events, 7 days from 2026-10-08
+written Tue  1 Dec 09:35:22 GMT 2026
+
+################################################################ btc
+mimic2   btc   memories 1e-6 1e-5 1e-4 1e-3 1e-2 1e-1 1 10 100 s (channel and background), sampler thinning, book-rule events, 7 days from 2026-10-08 (split 5 / 1 / 1)
+written Mon 30 Nov 11:11:38 GMT 2026
+task status:
+  DONE Mon 30 Nov 11:11:32 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/btc/mimic2-s1
+  DONE Mon 30 Nov 11:11:38 GMT 2026 STATUS=1 stage=sf_r1 rc=1 BASE=/SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/btc/mimic2-s2
+  DONE Mon 30 Nov 11:11:38 GMT 2026 STATUS=0 COIN=btc BASE=/SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/btc/mimic2-s3
+
+prediction on the test split, per checkpoint (pm-z<cap> = physics_mimic at that cap):
+  model    checkpoint    status                                 NLL  timeNLL  markNLL     KS  mean_u    ACC    tMAE
+  mimic2   mimic2-s1     ok                                  -1.233   -4.498    3.264  0.052   1.021  0.151  0.0201
+  mimic2   mimic2-s2     failed at sf_r1                     -1.294   -4.496    3.202  0.053   1.052  0.161  0.0198
+  mimic2   mimic2-s3     ok                                  -1.217   -4.498    3.281  0.053   1.024  0.133  0.0202
+  pm-z6    intf-full-s1  ok                                  -2.130   -4.648    2.518  0.133   0.804  0.337  0.0229
+  pm-z6    intf-full-s2  ok                                  -2.092   -4.625    2.533  0.139   0.818  0.333  0.0228
+  pm-z6    intf-full-s3  ok                                  -2.086   -4.597    2.511  0.138   0.870  0.339  0.0214
+  pm-z10   intf-full-s1  ok                                  -2.185   -4.720    2.535  0.069   0.916  0.331  0.0212
+  pm-z10   intf-full-s2  ok                                  -2.200   -4.752    2.552  0.087   0.819  0.327  0.0235
+  pm-z10   intf-full-s3  ok                                  -2.207   -4.731    2.524  0.062   0.934  0.336  0.0193
+  pm-z14   intf-full-s1  ok                                  -2.264   -4.785    2.521  0.035   0.945  0.337  0.0208
+  pm-z14   intf-full-s2  ok                                  -2.246   -4.778    2.531  0.037   0.928  0.334  0.0217
+  pm-z14   intf-full-s3  ok                                  -2.247   -4.784    2.536  0.047   0.892  0.331  0.0221
+
+mean over checkpoints:
+  mimic2   n=3                                               -1.248   -4.497    3.249  0.053   1.032  0.148  0.0200
+  pm-z6    n=3                                               -2.103   -4.624    2.521  0.137   0.831  0.336  0.0224
+  pm-z10   n=3                                               -2.197   -4.734    2.537  0.073   0.890  0.331  0.0214
+  pm-z14   n=3                                               -2.253   -4.782    2.529  0.040   0.922  0.334  0.0215
+
+Fano factor of the event count in rollouts, model against real:
+  model    checkpoint    set       n   kappa     rate     F@1s     F@2s     F@5s    F@10s    F@20s    F@50s
+  ---------------------------------------------------------------------------------------------------------
+  mimic2   mimic2-s1     cal       3  1.0000     67.9   2392.2   3401.2   4948.7   5890.2   6151.0   5868.6
+  mimic2   mimic2-s2     best-k    1  0.4054    142.9    343.6    663.7   1588.0   3101.7   6104.9  15000.3
+  mimic2   mimic2-s3     cal       3  1.0574     72.2   4379.7   7587.4  11381.7  12680.7  13513.6  13352.6
+
+  pm-z6    intf-full-s1  cal       3  1.1988     66.9     33.3     46.9     71.8     96.3    126.8    184.2
+  pm-z6    intf-full-s2  cal       3  1.3878     71.8     40.6     52.8     73.1     94.0    119.9    160.1
+  pm-z6    intf-full-s3  cal       3  1.1988     71.4     19.7     24.5     32.6     40.2     47.3     59.5
+
+  pm-z10   intf-full-s1  cal       3  1.2413     74.4    106.6    184.1    396.0    726.7   1336.4   3042.6
+  pm-z10   intf-full-s2  cal       3  1.2854     69.8     68.6     94.3    144.5    190.8    239.7    317.3
+  pm-z10   intf-full-s3  cal       3  1.1025     77.3     36.3     48.8     72.2     96.5    125.8    179.7
+
+  pm-z14   intf-full-s1  cal       3  1.1337     73.9     52.2     67.3     93.0    115.6    139.7    165.7
+  pm-z14   intf-full-s2  cal       3  1.2456     72.8     94.1    126.5    185.9    242.2    307.5    406.0
+  pm-z14   intf-full-s3  cal       3  1.1988     71.6     56.9     73.2    100.4    120.5    144.9    175.0
+
+  real     test split                            64.2     72.5    107.5    183.1    287.6    470.3    962.6
+
+model / real, Fano at the shortest and the longest window, and rate (calibrated sets):
+  mimic2   mimic2-s1     F@1s 33.100   F@50s 6.113   rate 1.058
+  mimic2   mimic2-s3     F@1s 60.601   F@50s 13.910   rate 1.125
+  pm-z6    intf-full-s1  F@1s 0.461   F@50s 0.192   rate 1.043
+  pm-z6    intf-full-s2  F@1s 0.562   F@50s 0.167   rate 1.119
+  pm-z6    intf-full-s3  F@1s 0.273   F@50s 0.062   rate 1.112
+  pm-z10   intf-full-s1  F@1s 1.475   F@50s 3.170   rate 1.160
+  pm-z10   intf-full-s2  F@1s 0.949   F@50s 0.331   rate 1.087
+  pm-z10   intf-full-s3  F@1s 0.502   F@50s 0.187   rate 1.204
+  pm-z14   intf-full-s1  F@1s 0.722   F@50s 0.173   rate 1.151
+  pm-z14   intf-full-s2  F@1s 1.302   F@50s 0.423   rate 1.134
+  pm-z14   intf-full-s3  F@1s 0.787   F@50s 0.182   rate 1.115
+
+mimic2 field, per checkpoint (teacher-forced on the validation split, last epoch printed):
+  mimic2-s1  [Test epoch 0]
+    gain s 199.29   dark rate 5.83/s   data rate 62.15/s   ceiling 3.986e+08/s
+    branching ratio n 0.9268   dark / (1 - n) 79.68/s   field share of the compensator 0.9081   dark share at events 0.0865
+    mean 1 / (1 + |psi|^2) at events 0.0067   channel share of the energy added 0.0246
+    per-mode lists: the first 9 entries are the channel modes, the next 9 the background modes
+    memories (s)              [1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100, 1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100]
+    released energy by mode   [2.15e-06, 3.28e-05, 0.000633, 0.00178, 0.00726, 0.00156, 0.00839, 0.00306, 0.00189, 1.84e-06, 6.39e-06, 0.000114, 0.021, 0.843, 0.0416, 0.0135, 0.00359, 0.0529]
+    mean |psi_j|^2 at events  [8.93e-11, 1.5e-07, 3.75e-05, 0.000695, 0.0196, 0.0302, 0.485, 1.13, 4.86, 5.29e-11, 2.39e-08, 4.37e-06, 0.00747, 2.14, 1.13, 1.44, 1.58, 199]
+    channel cross / self      [0.000288, 0.00284, 0.0694, 0.123, 1.38, 4.62, 4.28, 21.6, 34.8]
+    background cross / self   [0.000356, 0.0106, 0.107, 1.04, 2.5, 55, 147, 966, 1.2e+04]
+    signed amplitudes / alpha [0.081, 0.618, 0.546, 0.119, 1.13, 0.992, 0.931, 0.831, 0.857]
+    in its own samples: rate 67.86/s   branching ratio 0.9126   largest rate 2.852e+04/s   first half / second half 0.929
+  mimic2-s2  [Test epoch 0]
+    gain s 148.33   dark rate 6.1/s   data rate 62.15/s   ceiling 2.967e+08/s
+    branching ratio n 0.9539   dark / (1 - n) 132.3/s   field share of the compensator 0.9067   dark share at events 0.0847
+    mean 1 / (1 + |psi|^2) at events 0.0967   channel share of the energy added 0.0763
+    per-mode lists: the first 9 entries are the channel modes, the next 9 the background modes
+    memories (s)              [1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100, 1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100]
+    released energy by mode   [2.89e-06, 4.29e-05, 0.00661, 0.00538, 0.0338, 0.0031, 0.0108, 0.0137, 0.00288, 7.35e-06, 1.59e-05, 0.000706, 0.0111, 0.775, 0.0772, 0.0224, 0.00444, 0.0329]
+    mean |psi_j|^2 at events  [9.38e-12, 1.48e-08, 2.89e-05, 0.000169, 0.00772, 0.00388, 0.0625, 0.423, 0.952, 1.76e-11, 4.5e-09, 3.35e-06, 0.000276, 0.172, 0.119, 0.131, 0.213, 9.08]
+    channel cross / self      [0.000164, 0.000122, 0.0348, 0.0835, 0.663, 1.8, 6.33, 18.4, 16.1]
+    background cross / self   [0.000526, 0.00627, 0.174, 0.737, 2.45, 27.1, 118, 352, 6.32e+03]
+    signed amplitudes / alpha [0.0878, 0.135, -0.0496, 0.957, 2.15, 0.834, 0.844, 0.732, 0.761]
+    in its own samples: rate 34.55/s   branching ratio 0.9314   largest rate 1.53e+04/s   first half / second half 0.528
+  mimic2-s3  [Test epoch 0]
+    gain s 172.54   dark rate 6.484/s   data rate 62.15/s   ceiling 3.451e+08/s
+    branching ratio n 0.9202   dark / (1 - n) 81.24/s   field share of the compensator 0.8982   dark share at events 0.0979
+    mean 1 / (1 + |psi|^2) at events 0.0033   channel share of the energy added 0.0105
+    per-mode lists: the first 9 entries are the channel modes, the next 9 the background modes
+    memories (s)              [1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100, 1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100]
+    released energy by mode   [2.54e-06, 1.43e-05, 0.000461, 0.000328, 0.00137, 0.00147, 0.0038, 0.00185, 0.00118, 1.93e-06, 1.38e-05, 0.000475, 0.0226, 0.868, 0.0428, 0.0104, 0.000219, 0.0455]
+    mean |psi_j|^2 at events  [2.32e-10, 1.57e-07, 6.56e-05, 0.000267, 0.00894, 0.0761, 0.941, 1.54, 10.3, 1.16e-10, 1.43e-07, 5.45e-05, 0.0206, 5.46, 2.39, 2.61, 0.243, 417]
+    channel cross / self      [0.000205, 0.00242, 0.073, 0.127, 1.4, 3.72, 16.3, 24.6, 50.5]
+    background cross / self   [0.000264, 0.0143, 0.138, 1.12, 2.87, 33.6, 204, 554, 1.24e+04]
+    signed amplitudes / alpha [0.403, 0.433, 0.407, 0.507, 0.389, 0.767, 1.06, 0.902, 0.86]
+    in its own samples: rate 72.2/s   branching ratio 0.9026   largest rate 2.078e+04/s   first half / second half 1.129
+
+---------------- standard tables (mimic2 only)
+
+========  PREDICTION (per genuine event; mean ± 95% CI over 3 train seeds)  ========
+model                 overall        timeNLL        markNLL             KS         mean_u           tMAE            ACC            PPL
+mimic2           -1.248±0.100   -4.497±0.002    3.249±0.103    0.053±0.002    1.032±0.042    0.020±0.000    0.148±0.035   25.784±2.619
+
+========  STYLIZED FACTS (rel-err vs real; rollout seeds averaged per checkpoint; mean ± 95% CI over checkpoints)  ========
+model                sim_rate        rate_re        Fano_re        clus_re      retACF_re          cal_k
+mimic2            70.04±27.56    0.091±0.429 33.360±157.665    1.163±4.976    1.158±3.457    1.029±0.364
+
+--------  Rollout-seed Monte-Carlo sd (mean within-checkpoint sd over 3 rollout seeds)  --------
+mimic2                  1.075          0.017          0.984          0.498          0.238          0.000
+
+REPORT_FAIL 3 problems:
+  - mimic2-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/btc/mimic2-s2/sf_r1/stylized_facts_mimic2-s2.json
+  - mimic2-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/btc/mimic2-s2/sf_r2/stylized_facts_mimic2-s2.json
+  - mimic2-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/btc/mimic2-s2/sf_r3/stylized_facts_mimic2-s2.json
+
+################################################################ eth
+mimic2   eth   memories 1e-6 1e-5 1e-4 1e-3 1e-2 1e-1 1 10 100 s (channel and background), sampler thinning, book-rule events, 7 days from 2026-10-08 (split 5 / 1 / 1)
+written Tue  1 Dec 09:34:23 GMT 2026
+task status:
+  DONE Tue  1 Dec 09:34:23 GMT 2026 STATUS=0 COIN=eth BASE=/SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/eth/mimic2-s1
+  DONE Tue  1 Dec 09:34:23 GMT 2026 STATUS=1 stage=sf_r1 rc=1 BASE=/SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/eth/mimic2-s2
+  DONE Tue  1 Dec 09:34:23 GMT 2026 STATUS=1 stage=sf rc=unfinished BASE=/SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/eth/mimic2-s3
+
+prediction on the test split, per checkpoint (pm-z<cap> = physics_mimic at that cap):
+  model    checkpoint    status                                 NLL  timeNLL  markNLL     KS  mean_u    ACC    tMAE
+  mimic2   mimic2-s1     ok                                  -1.096   -4.448    3.352  0.171   0.747  0.148  0.0290
+  mimic2   mimic2-s2     failed at sf_r1                     -1.079   -4.461    3.383  0.162   0.758  0.138  0.0286
+  mimic2   mimic2-s3     failed at sf                        -1.042   -4.481    3.439  0.036   1.106  0.121  0.0216
+
+mean over checkpoints:
+  mimic2   n=3                                               -1.072   -4.463    3.391  0.123   0.871  0.136  0.0264
+
+Fano factor of the event count in rollouts, model against real:
+  model    checkpoint    set       n   kappa     rate     F@1s     F@2s     F@5s    F@10s    F@20s    F@50s
+  ---------------------------------------------------------------------------------------------------------
+  mimic2   mimic2-s1     cal       3  1.4576     60.1     57.1     83.0    149.7    233.7    341.2    409.5
+  mimic2   mimic2-s2     best-k    1  1.2898     57.7    527.6    691.8   1138.9   1748.1   2500.4   3638.4
+
+  real     test split                            56.0     60.3     91.9    168.0    271.7    455.8    925.0
+
+model / real, Fano at the shortest and the longest window, and rate (calibrated sets):
+  mimic2   mimic2-s1     F@1s 0.872   F@50s 0.363   rate 1.073
+
+mimic2 field, per checkpoint (teacher-forced on the validation split, last epoch printed):
+  mimic2-s1  [Test epoch 0]
+    gain s 156.23   dark rate 4.436/s   data rate 54.65/s   ceiling 3.124e+08/s
+    branching ratio n 0.6664   dark / (1 - n) 13.3/s   field share of the compensator 0.8914   dark share at events 0.0848
+    mean 1 / (1 + |psi|^2) at events 0.0133   channel share of the energy added 0.0268
+    per-mode lists: the first 9 entries are the channel modes, the next 9 the background modes
+    memories (s)              [1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100, 1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100]
+    released energy by mode   [5.69e-06, 8.48e-05, 0.0012, 0.00213, 0.00868, 0.00604, 0.00101, 0.00455, 0.0031, 4.41e-06, 4.08e-05, 0.000165, 0.0372, 0.827, 0.0307, 0.0124, 0.00745, 0.0578]
+    mean |psi_j|^2 at events  [1.64e-10, 2.98e-07, 4.72e-05, 0.00047, 0.0113, 0.0356, 0.0292, 1.01, 5.08, 7.79e-11, 1.21e-07, 7.1e-06, 0.011, 1.13, 0.232, 0.307, 1.7, 103]
+    channel cross / self      [0.000486, 0.00686, 0.0682, 0.0983, 0.67, 1.85, 3, 17.9, 23.6]
+    background cross / self   [0.000535, 0.0193, 0.253, 1.39, 2.51, 34.1, 74.6, 710, 1.03e+04]
+    signed amplitudes / alpha [0.0864, 0.377, 0.361, 1.83, 1.74, 0.341, 0.505, 0.744, 0.713]
+    in its own samples: rate 60.09/s   branching ratio 0.8922   largest rate 2.832e+05/s   first half / second half 1.008
+  mimic2-s2  [Test epoch 0]
+    gain s 171.02   dark rate 3.773/s   data rate 54.65/s   ceiling 3.42e+08/s
+    branching ratio n 0.6895   dark / (1 - n) 12.15/s   field share of the compensator 0.9090   dark share at events 0.0740
+    mean 1 / (1 + |psi|^2) at events 0.0028   channel share of the energy added 0.0055
+    per-mode lists: the first 9 entries are the channel modes, the next 9 the background modes
+    memories (s)              [1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100, 1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100]
+    released energy by mode   [7.15e-06, 4.35e-05, 0.000422, 0.000239, 0.000503, 0.000538, 0.0015, 0.00101, 0.00121, 2.32e-06, 1.25e-05, 0.000206, 0.0503, 0.811, 0.0253, 0.0328, 0.00553, 0.0691]
+    mean |psi_j|^2 at events  [8.83e-10, 5.6e-07, 6.03e-05, 0.000216, 0.00275, 0.0132, 0.166, 0.887, 8.01, 1.69e-10, 1.38e-07, 2.31e-05, 0.0609, 4.33, 0.774, 4.28, 3.49, 438]
+    channel cross / self      [0.00056, 0.00581, 0.11, 0.232, 1.21, 2.36, 6.18, 11.7, 48]
+    background cross / self   [0.000506, 0.0177, 0.134, 1.44, 2.61, 24.6, 98.3, 590, 9.38e+03]
+    signed amplitudes / alpha [0.201, 0.587, 0.874, 0.709, 0.248, 0.474, 0.595, 0.935, 0.784]
+    in its own samples: rate 88.94/s   branching ratio 0.9443   largest rate 2.069e+04/s   first half / second half 1.009
+  mimic2-s3  [Test epoch 0]
+    gain s 141.67   dark rate 4.782/s   data rate 54.65/s   ceiling 2.833e+08/s
+    branching ratio n 1.0191   dark / (1 - n) inf/s   field share of the compensator 0.9209   dark share at events 0.0898
+    mean 1 / (1 + |psi|^2) at events 0.0057   channel share of the energy added 0.0014
+    per-mode lists: the first 9 entries are the channel modes, the next 9 the background modes
+    memories (s)              [1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100, 1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100]
+    released energy by mode   [4.07e-06, 4.5e-06, 1.07e-05, 2.36e-05, 8.05e-05, 0.000121, 3.24e-05, 0.000942, 0.000148, 5.3e-06, 2.16e-05, 0.000138, 0.013, 0.919, 0.0268, 0.000206, 0.00114, 0.0385]
+    mean |psi_j|^2 at events  [3.67e-10, 4.91e-08, 1.21e-06, 1.79e-05, 0.000425, 0.00275, 0.00407, 0.668, 0.935, 3.47e-10, 1.47e-07, 1.62e-05, 0.0136, 4.09, 0.658, 0.032, 1.25, 205]
+    channel cross / self      [0.000502, 0.00706, 0.0665, 0.144, 0.871, 2.19, 0.77, 24.8, 7.74]
+    background cross / self   [0.000559, 0.0112, 0.173, 1.52, 2.7, 31.2, 172, 1.05e+03, 9.54e+03]
+    signed amplitudes / alpha [0.15, 0.401, 0.355, 0.253, 0.883, 0.617, 0.801, 0.811, 0.875]
+    in its own samples: rate 2713/s   branching ratio 0.9989   largest rate 2.049e+04/s   first half / second half 3.007
+
+---------------- standard tables (mimic2 only)
+
+========  PREDICTION (per genuine event; mean ± 95% CI over 3 train seeds)  ========
+model                 overall        timeNLL        markNLL             KS         mean_u           tMAE            ACC            PPL
+mimic2           -1.072±0.069   -4.463±0.042    3.391±0.111    0.123±0.188    0.871±0.508    0.026±0.010    0.136±0.034   29.721±3.306
+
+========  STYLIZED FACTS (rel-err vs real; rollout seeds averaged per checkpoint; mean ± 95% CI over checkpoints)  ========
+model                sim_rate        rate_re        Fano_re        clus_re      retACF_re          cal_k
+mimic2            60.10          0.073          0.290          0.527          0.814          1.458      
+
+--------  Rollout-seed Monte-Carlo sd (mean within-checkpoint sd over 3 rollout seeds)  --------
+mimic2                  1.000          0.018          0.222          0.145          0.102          0.000
+
+REPORT_FAIL 6 problems:
+  - mimic2-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/eth/mimic2-s2/sf_r1/stylized_facts_mimic2-s2.json
+  - mimic2-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/eth/mimic2-s2/sf_r2/stylized_facts_mimic2-s2.json
+  - mimic2-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/eth/mimic2-s2/sf_r3/stylized_facts_mimic2-s2.json
+  - mimic2-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/eth/mimic2-s3/sf_r1/stylized_facts_mimic2-s3.json
+  - mimic2-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/eth/mimic2-s3/sf_r2/stylized_facts_mimic2-s3.json
+  - mimic2-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/eth/mimic2-s3/sf_r3/stylized_facts_mimic2-s3.json
+
+################################################################ sol
+mimic2   sol   memories 1e-6 1e-5 1e-4 1e-3 1e-2 1e-1 1 10 100 s (channel and background), sampler thinning, book-rule events, 7 days from 2026-10-08 (split 5 / 1 / 1)
+written Sun 29 Nov 16:10:27 GMT 2026
+task status:
+  DONE Sun 29 Nov 16:10:27 GMT 2026 STATUS=1 stage=sf_r1 rc=1 BASE=/SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s1
+  DONE Sun 29 Nov 16:10:27 GMT 2026 STATUS=1 stage=sf_r1 rc=1 BASE=/SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s2
+  DONE Sun 29 Nov 16:10:27 GMT 2026 STATUS=1 stage=sf_r1 rc=1 BASE=/SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s3
+
+prediction on the test split, per checkpoint (pm-z<cap> = physics_mimic at that cap):
+  model    checkpoint    status                                 NLL  timeNLL  markNLL     KS  mean_u    ACC    tMAE
+  mimic2   mimic2-s1     failed at sf_r1                     -0.942   -4.189    3.247  0.061   0.971  0.154  0.0374
+  mimic2   mimic2-s2     failed at sf_r1                     -0.972   -4.188    3.216  0.079   0.941  0.161  0.0395
+  mimic2   mimic2-s3     failed at sf_r1                     -0.927   -4.196    3.269  0.091   0.894  0.163  0.0401
+
+mean over checkpoints:
+  mimic2   n=3                                               -0.947   -4.191    3.244  0.077   0.935  0.159  0.0390
+
+Fano factor of the event count in rollouts, model against real:
+  model    checkpoint    set       n   kappa     rate     F@1s     F@2s     F@5s    F@10s    F@20s    F@50s
+  ---------------------------------------------------------------------------------------------------------
+  mimic2   mimic2-s1     best-k    1  0.9229     17.2     14.7     16.0     18.6     20.7     24.6     32.4
+  mimic2   mimic2-s2     best-k    1  0.8389      6.1      5.5      5.8      6.2      6.5      7.2      7.2
+  mimic2   mimic2-s3     best-k    1  0.8898      6.3      5.0      5.2      5.8      6.1      6.7      7.9
+
+  real     test split                            37.5     41.8     56.0     90.4    139.6    229.8    466.0
+
+model / real, Fano at the shortest and the longest window, and rate (calibrated sets):
+
+mimic2 field, per checkpoint (teacher-forced on the validation split, last epoch printed):
+  mimic2-s1  [Test epoch 0]
+    gain s 46.863   dark rate 2.759/s   data rate 37.54/s   ceiling 9.373e+07/s
+    branching ratio n 0.8975   dark / (1 - n) 26.91/s   field share of the compensator 0.9243   dark share at events 0.0856
+    mean 1 / (1 + |psi|^2) at events 0.2391   channel share of the energy added 0.0430
+    per-mode lists: the first 9 entries are the channel modes, the next 9 the background modes
+    memories (s)              [1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100, 1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100]
+    released energy by mode   [7.81e-06, 0.00011, 0.000381, 0.00183, 0.00136, 0.0344, 0.000843, 0.00179, 0.0023, 2.27e-05, 8.48e-05, 0.000805, 0.00251, 0.867, 0.0464, 0.00345, 0.0256, 0.0113]
+    mean |psi_j|^2 at events  [3.61e-11, 6.52e-08, 1.79e-06, 5.94e-05, 0.000313, 0.0414, 0.00396, 0.061, 0.865, 4.62e-11, 4.92e-08, 8.91e-06, 0.000112, 0.198, 0.047, 0.0159, 1.15, 2.92]
+    channel cross / self      [0.000238, 0.00889, 0.0302, 0.000279, 0.333, 1.49, 1.53, 4.07, 10.2]
+    background cross / self   [7.51e-05, 0.0144, 0.158, 0.435, 1.9, 3.91, 13.2, 605, 2.11e+03]
+    signed amplitudes / alpha [0.617, 0.753, 0.779, 1.13, 0.825, 1.01, 0.808, 0.854, 0.908]
+    in its own samples: rate 49.32/s   branching ratio 0.9473   largest rate 5.754e+04/s   first half / second half 1.145
+  mimic2-s2  [Test epoch 0]
+    gain s 43.916   dark rate 2.132/s   data rate 37.54/s   ceiling 8.783e+07/s
+    branching ratio n 0.8842   dark / (1 - n) 18.42/s   field share of the compensator 0.9396   dark share at events 0.0667
+    mean 1 / (1 + |psi|^2) at events 0.1105   channel share of the energy added 0.0394
+    per-mode lists: the first 9 entries are the channel modes, the next 9 the background modes
+    memories (s)              [1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100, 1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100]
+    released energy by mode   [4.97e-06, 3.19e-05, 0.000769, 0.00161, 0.00708, 0.0246, 0.00311, 0.00133, 0.000854, 1.49e-05, 1.3e-05, 0.0014, 0.00299, 0.818, 0.073, 0.0465, 0.00185, 0.0172]
+    mean |psi_j|^2 at events  [3.58e-11, 3.34e-08, 7.53e-06, 0.000108, 0.00307, 0.0583, 0.0258, 0.095, 0.436, 8.77e-11, 6.31e-09, 3.97e-05, 0.000147, 0.363, 0.156, 0.409, 0.2, 7.22]
+    channel cross / self      [0.00016, 0.00518, 0.0454, 0.0601, 0.255, 2.59, 1.33, 3.71, 2.67]
+    background cross / self   [0.000432, 0.00423, 0.197, 0.358, 2.17, 8.97, 48.6, 299, 2.63e+03]
+    signed amplitudes / alpha [0.578, 0.693, 0.74, 0.615, 0.863, 0.993, 0.892, 0.828, 0.907]
+    in its own samples: rate 155.4/s   branching ratio 0.9889   largest rate 1.876e+04/s   first half / second half 1.001
+  mimic2-s3  [Test epoch 0]
+    gain s 44.1   dark rate 2.203/s   data rate 37.54/s   ceiling 8.82e+07/s
+    branching ratio n 0.8361   dark / (1 - n) 13.44/s   field share of the compensator 0.9344   dark share at events 0.0693
+    mean 1 / (1 + |psi|^2) at events 0.1357   channel share of the energy added 0.0232
+    per-mode lists: the first 9 entries are the channel modes, the next 9 the background modes
+    memories (s)              [1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100, 1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1, 10, 100]
+    released energy by mode   [1.11e-05, 0.000169, 0.000329, 0.00194, 0.0101, 0.00645, 0.00125, 0.00129, 0.00172, 3.42e-05, 0.00012, 0.00124, 0.00929, 0.833, 0.0651, 0.04, 0.0122, 0.0155]
+    mean |psi_j|^2 at events  [6.67e-11, 1.56e-07, 3.45e-06, 0.000135, 0.00292, 0.0136, 0.00911, 0.0599, 0.799, 1.36e-10, 6.75e-08, 1.68e-05, 0.000502, 0.296, 0.111, 0.28, 0.752, 5.67]
+    channel cross / self      [0.000229, 0.0105, 0.0477, 0.0868, 0.551, 2.42, 1.61, 4.49, 6]
+    background cross / self   [0.000379, 0.00892, 0.129, 0.446, 1.92, 4.56, 38.3, 530, 3.1e+03]
+    signed amplitudes / alpha [0.593, 0.746, 0.715, 0.84, 1.01, 0.619, 0.887, 0.866, 0.911]
+    in its own samples: rate 120.7/s   branching ratio 0.9833   largest rate 5.27e+04/s   first half / second half 1.002
+
+---------------- standard tables (mimic2 only)
+
+========  PREDICTION (per genuine event; mean ± 95% CI over 3 train seeds)  ========
+model                 overall        timeNLL        markNLL             KS         mean_u           tMAE            ACC            PPL
+mimic2           -0.947±0.057   -4.191±0.010    3.244±0.065    0.077±0.038    0.935±0.096    0.039±0.004    0.159±0.012   25.645±1.675
+
+========  STYLIZED FACTS (rel-err vs real; rollout seeds averaged per checkpoint; mean ± 95% CI over checkpoints)  ========
+model                sim_rate        rate_re        Fano_re        clus_re      retACF_re          cal_k
+mimic2                  -              -              -              -              -              -    
+
+--------  Rollout-seed Monte-Carlo sd (mean within-checkpoint sd over 3 rollout seeds)  --------
+mimic2                      -              -              -              -              -              -
+
+REPORT_FAIL 9 problems:
+  - mimic2-s1: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s1/sf_r1/stylized_facts_mimic2-s1.json
+  - mimic2-s1: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s1/sf_r2/stylized_facts_mimic2-s1.json
+  - mimic2-s1: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s1/sf_r3/stylized_facts_mimic2-s1.json
+  - mimic2-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s2/sf_r1/stylized_facts_mimic2-s2.json
+  - mimic2-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s2/sf_r2/stylized_facts_mimic2-s2.json
+  - mimic2-s2: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s2/sf_r3/stylized_facts_mimic2-s2.json
+  - mimic2-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s3/sf_r1/stylized_facts_mimic2-s3.json
+  - mimic2-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s3/sf_r2/stylized_facts_mimic2-s3.json
+  - mimic2-s3: missing /SAN/medic/TFOW/reviewer_data/experiments/mimic2_7d/sol/mimic2-s3/sf_r3/stylized_facts_mimic2-s3.json
+
+TASKS_OK 3 of 9

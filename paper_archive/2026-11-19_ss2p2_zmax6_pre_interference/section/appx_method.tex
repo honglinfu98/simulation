@@ -1,0 +1,19 @@
+% Material moved from section/method.tex to meet the 9-page limit.
+% The training configuration and the calibration probes/verification text
+% were merged into "Model and training configuration" and "Calibration
+% protocol" above (labels app:method-training, app:method-calibration).
+% The raw record format and the event-construction figure (fig:graph_infer)
+% are back in Methods 3.1-3.2.
+
+\subsection{Carried-state simulation: why not re-encode}
+\label{app:method-sim}
+Carried-state roll-outs advance the backbone state with each simulated
+arrival at $O(1)$ cost. Re-encoding only the last $W$ arrivals would cost
+$O(W)$ per arrival and let older history act only through them.
+
+\subsection{The \sppp{} rate lacks (P1)--(P3)}
+\label{app:method-s2p2-lacks}
+The \sppp{} softplus rate has none of the properties (P1)--(P3) of
+Section~\ref{subsec:training}. Its only bound comes from the LayerNorm on
+$h_t$ and grows with the trained weights. Rescaling it by $\kappa$ changes
+no single parameter. Its slope tends to one as the rate grows.

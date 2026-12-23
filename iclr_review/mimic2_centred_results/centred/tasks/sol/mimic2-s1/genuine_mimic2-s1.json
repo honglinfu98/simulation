@@ -1,0 +1,24 @@
+{
+  "label": "mimic2-s1",
+  "checkpoint": "/SAN/medic/TFOW/reviewer_data/experiments/mimic2_centred_7d/sol/mimic2-s1/train/best_model.pt",
+  "evaluator": "streaming",
+  "state_carried": true,
+  "n_genuine_events": 3243478,
+  "overall_nll_per_event": -0.6453421633736994,
+  "time_nll_per_event": -3.98411623793579,
+  "mark_nll_per_event": 3.3387740745620906,
+  "time_rescaling_ks": 0.08524581345455828,
+  "compensator_mean_u": 0.9581730365753174,
+  "compensator_var_u": 1.6850253343582153,
+  "time_mae_seconds": 0.049897966147553936,
+  "time_mae_log": 2.530483777271651,
+  "genuine_mark_accuracy": 0.1684216757443707,
+  "genuine_mark_perplexity": 28.184553356648728,
+  "mark_head": "categorical",
+  "dt_grid": {
+    "min": 1e-05,
+    "horizon": 60.0,
+    "points": 64
+  },
+  "stream_lanes": 32
+}

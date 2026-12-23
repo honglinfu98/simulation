@@ -1,0 +1,208 @@
+\section{A Photon-Counting Form of the Rate}
+\label{sec:photon}
+% Design record and the numeric check: physics_spec/photon_counting_model.md
+% and physics_spec/photon_model_check.py. Specified on 2026-11-29; not
+% implemented in volume_set_mtpp/ and not trained. Notation mapped from the
+% spec: psi -> phi (psi is the wash-trading statistic of Appendix D),
+% gamma_j -> 2 omega_j, l_e -> chi_e (ell is the layer index), Q -> U,
+% d_e -> mu_e (delta is the book level), s -> varsigma, n -> nu.
+
+The channel of Section~\ref{subsec:model} takes two rules from photon
+counting: amplitudes add, and the rate reads a square. It applies them
+inside a neural rate head. This appendix specifies a variant in which the
+rate has the photon-counting form throughout. We checked its identities
+numerically on a toy instance. We have not trained it on market data, and
+no result in this paper uses it.
+
+\subsection{What photon counting prescribes}
+A photodetector in a field of amplitude $E(t)$ clicks at a rate
+proportional to $\lvert E(t)\rvert^2$ \citep{mandel1959fluctuations}. In
+the quantum-jump description of a monitored emitter with state $\psi$,
+detector channel $e$ clicks at rate
+$\lVert L_e\psi\rVert^2/\lVert\psi\rVert^2$ for a jump operator $L_e$.
+Between clicks the unnormalized state evolves in closed form under a
+generator whose damping part is $\tfrac12\sum_eL_e^{\dagger}L_e$. Its
+squared norm then falls at exactly the total click rate, and the
+probability of no click over an interval is the ratio of the squared norms
+at its two ends \citep{dalibard1992wave,plenio1998quantum}.
+
+The model of Section~\ref{subsec:model} departs from this in three ways.
+The squared term $q_t$ is one input to a bounded neural head, where photon
+counting makes the squared amplitude the rate. The types come from a
+separate softmax head. The decay rates $\omega_r$ are unrelated to the
+rate, so the compensator is a numerical integral. The variant below
+removes the three departures.
+
+\subsection{The model}
+\paragraph{Field.}
+The state is a real field $\phi_t=(Z_t,B_t)\in\mathbb{R}^{m}$ with
+$m=R+R_b$ coordinates: the $R$ channel coordinates of
+Section~\ref{subsec:model} and $R_b$ \emph{background} coordinates.
+Coordinate $j$ has a fixed decay rate $\omega_j>0$, and between arrivals
+\begin{equation}
+\phi_j(t_i+u)=\phi_j(t_i^+)\,e^{-\omega_j u}\qquad(j=1,\dots,m).
+\label{eq:pc-decay}
+\end{equation}
+At an arrival of type $e_i$ the channel coordinates jump by the centered
+amplitude $J_i$ of \eqref{eq:intf-jump}, with $p(\cdot\mid t)$ taken from
+\eqref{eq:pc-rate} below, and the background coordinates receive a kick
+that the backbone sets:
+\begin{equation}
+Z\leftarrow Z+J_i,\qquad B\leftarrow B+V\,g(t_i^+).
+\label{eq:pc-jump}
+\end{equation}
+Here $g=o\odot\tanh(h)\in(-1,1)^H$ is the gated vector of
+\eqref{eq:rate-head}, evaluated just after the arrival, and
+$V\in\mathbb{R}^{R_b\times H}$ is learned. The backbone is evaluated only
+at arrivals. Between them the field evolves by \eqref{eq:pc-decay} alone.
+
+\paragraph{Rates and marks.}
+Let $U\in\mathbb{R}^{|\mathcal{E}|\times m}$ have orthonormal columns,
+which requires $m\le|\mathcal{E}|$, and give each type an \emph{analyser
+vector} $\chi_e\in\mathbb{R}^m$ with entries
+$\chi_{e,j}=U_{ej}\sqrt{2\omega_j}$. With learned dark rates $\mu_e>0$ and
+$\mu=\sum_e\mu_e$,
+\begin{equation}
+\lambda_e(t)=\kappa\varsigma\biggl[
+\frac{(\chi_e^{\top}\phi_t)^2}{1+\lVert\phi_t\rVert^2}+\mu_e\biggr],
+\qquad
+\lambda(t)=\sum_{e\in\mathcal{E}}\lambda_e(t),
+\qquad
+p(e\mid t)=\frac{\lambda_e(t)}{\lambda(t)} .
+\label{eq:pc-rate}
+\end{equation}
+The readout $w$, the softmin, and the softmax mark head of
+Section~\ref{subsec:model} are absent. The one in the denominator stands
+for a coordinate of unit amplitude that neither decays nor emits. It
+normalizes the rate without rescaling the field. Since $U^{\top}U=I$, we
+have
+$\sum_e\chi_e\chi_e^{\top}=\mathrm{diag}(2\omega_1,\dots,2\omega_m)$, and
+the total rate is
+\begin{equation}
+\lambda(t)=\kappa\varsigma\biggl[
+\frac{\sum_{j=1}^{m}2\omega_j\,\phi_j(t)^2}{1+\lVert\phi_t\rVert^2}
++\mu\biggr].
+\label{eq:pc-total}
+\end{equation}
+The products $\phi_j\phi_k$ with $j\ne k$ appear in every $\lambda_e$ and
+cancel in the sum. Interference therefore acts in two places. Within a
+coordinate, past arrivals add before squaring and move the total rate, as
+in Section~\ref{subsec:model}. Between coordinates, the products move
+arrivals from some types to others at a fixed total, as an interferometer
+redistributes light between its output ports. Dropping the products from
+$\lambda_e$ gives the counterpart of the self-term twin for the marks:
+coordinate $j$ then splits its intensity over the types in the fixed
+proportions $U_{ej}^2$.
+
+\paragraph{Proposition 4 (exact compensator, ceiling, monotone rate).}
+For the model \eqref{eq:pc-decay}--\eqref{eq:pc-rate} and every gap
+$(t_i,t_{i+1})$:
+\begin{itemize}\setlength\itemsep{1pt}
+\item[(i)] $\displaystyle\int_{t_i}^{t_{i+1}}\lambda(t)\,dt
+  =\kappa\varsigma\biggl[\log\frac{1+\lVert\phi(t_i^+)\rVert^2}
+  {1+\lVert\phi(t_{i+1}^-)\rVert^2}+\mu\,(t_{i+1}-t_i)\biggr]$;
+\item[(ii)] $\lambda(t)<\kappa\varsigma\,(2\omega_{\max}+\mu)$ for every
+  state, and coordinate $j$ alone contributes less than
+  $2\kappa\varsigma\,\omega_j$;
+\item[(iii)] $\lambda$ is non-increasing on the gap.
+\end{itemize}
+\emph{Proof.} By \eqref{eq:pc-decay},
+$\frac{d}{du}\lVert\phi\rVert^2=-\sum_j2\omega_j\phi_j^2$, so the first
+term of \eqref{eq:pc-total} equals
+$-\kappa\varsigma\,\frac{d}{du}\log(1+\lVert\phi\rVert^2)$, which
+integrates to (i). For (ii),
+$\sum_j2\omega_j\phi_j^2\le2\omega_{\max}\lVert\phi\rVert^2
+<2\omega_{\max}(1+\lVert\phi\rVert^2)$. For (iii), write
+$w_j(u)=\phi_j(t_i^+)^2e^{-2\omega_ju}$ and
+$S_k=\sum_j(2\omega_j)^kw_j$, so that $S_0'=-S_1$ and $S_1'=-S_2$. Then
+\[
+\frac{d}{du}\,\frac{S_1}{1+S_0}
+=\frac{S_1^2-S_2\,(1+S_0)}{(1+S_0)^2}\;\le\;0,
+\]
+because $S_1^2\le S_2S_0$ by the Cauchy--Schwarz inequality.
+
+Three consequences follow. By (i) the log-likelihood,
+$\sum_i\log\lambda_{e_i}(t_i^-)$ minus the compensator, needs no
+quadrature. By (ii) the consequences of Proposition~1 hold with the
+ceiling $\kappa\varsigma\,(2\omega_{\max}+\mu)$. This ceiling depends on
+$\varsigma$, on the dark rates, and on the fastest memory, and $z_{\max}$
+no longer sets it. By (iii) the rate just after an arrival dominates the
+rate until the next one, so thinning under it is exact. The expression in
+(i) is also increasing in the length of the gap, so the next arrival time
+can be drawn by solving (i) for a unit-exponential variate. The rate
+remains linear in $\varsigma$, which neither the field nor
+$p(\cdot\mid t)$ uses, so rescaling by $\kappa$ is exact as in
+Section~\ref{subsec:simcal}.
+
+\paragraph{Proposition 5 (mean rate).}
+Let $S_t=\kappa\varsigma\log(1+\lVert\phi_t\rVert^2)$, let $\Delta S_i$ be
+its jump at arrival $i$, and let $N(T)$ count the arrivals in $[0,T]$.
+Suppose the process is stationary with $\mathbb{E}[S_t]<\infty$, and let
+$\nu=\mathbb{E}\bigl[\sum_{t_i\le T}\Delta S_i\bigr]/\mathbb{E}[N(T)]$ be
+the mean jump per arrival. Then $\nu<1$ and
+\[
+\mathbb{E}[\lambda]=\frac{\kappa\varsigma\,\mu}{1-\nu}.
+\]
+\emph{Proof.} By the proof of Proposition~4, $S_t$ falls at rate
+$\lambda(t)-\kappa\varsigma\mu$ between arrivals, so
+$S_T-S_0=-\int_0^T(\lambda-\kappa\varsigma\mu)\,dt
++\sum_{t_i\le T}\Delta S_i$. Under stationarity the left side has mean
+zero and $\mathbb{E}[N(T)]=T\,\mathbb{E}[\lambda]$, so
+$\mathbb{E}[\lambda]-\kappa\varsigma\mu=\nu\,\mathbb{E}[\lambda]$. Since
+$\kappa\varsigma\mu>0$, $\nu<1$.
+
+The mean rate has the form of the Hawkes mean rate \citep{Hawkes1971},
+with the dark rate as the baseline and $\nu$ as the branching ratio. By
+Proposition~4(i), $S_t$ is the expected number of arrivals that the field
+would still release if it received no further kick. A kick of a given
+size raises $S$ by less when the field is larger, so the contribution of
+each arrival to $\nu$ falls as the field grows. While
+$\lVert\phi_t\rVert^2\ll1$, a centered jump adds
+$\kappa\varsigma\,\mathbb{E}\lVert J_i\rVert^2$ to $S$ on average under
+the model's own marks, whatever the memory of its coordinate.
+Proposition~5 assumes a stationary regime and does not establish that one
+exists.
+
+\subsection{What the form costs}
+\paragraph{Memory fixes brightness.}
+By Proposition~4(ii), a coordinate with memory $1/\omega_j$ carries at
+most $2\kappa\varsigma\,\omega_j$ events per second. With the memories of
+Section~\ref{subsec:model}, $2$, $20$, and $200$\,s, the three channels
+could carry at most $1$, $0.1$, and $0.01$ times $\kappa\varsigma$. The
+ratio between the ceiling and the rate that the slowest coordinate can
+carry equals the ratio of the memories. On ETH, whose validation-split
+rate is $47.92$ ev/s, a $2$\,s coordinate could carry that rate only with
+$\kappa\varsigma\ge47.92$, and a coordinate with a memory of $2$\,ms would
+then have a ceiling of $47{,}920$ ev/s. A sustained busy period therefore
+cannot be held in a slow coordinate. It has to be rebuilt arrival by
+arrival through repeated kicks into fast coordinates, and the memory of
+the regime sits in the backbone, which sets the size of the kicks and
+through it $\nu$.
+
+\paragraph{Pauses.}
+After a pause of several times the longest memory the field is empty and
+$\lambda=\kappa\varsigma\mu$ whatever the history, because the backbone
+acts only at arrivals. Clusters of arrivals then start at one constant
+rate in quiet and in busy periods, and the periods differ only in the size
+of the clusters. Letting the backbone set the dark rates for the coming
+gap at each arrival would remove this limit and keep Proposition~4(i)
+exact, with the dark rate of each gap in place of $\mu$.
+
+\paragraph{Marks.}
+At a given $t$ the distribution $p(\cdot\mid t)$ depends on $\phi_t$
+alone, so it ranges over a family of dimension at most $m$, where the
+softmax head of Section~\ref{subsec:model} reads all $H=64$ coordinates of
+$h_t$. We do not know what this costs in type likelihood.
+
+\subsection{Numerical check}
+We checked the identities on a toy instance with $12$ types, three channel
+and three background coordinates, memories from $0.02$ to $5$\,s,
+$\kappa\varsigma=40$, and a bounded kick that depends on the type and on
+the field in place of the backbone. The type rates summed to the total
+rate to a relative error of $8\times10^{-16}$. Over $200$ random gaps,
+Proposition~4(i) agreed with trapezoid integration to a relative error of
+$1.5\times10^{-9}$, and the rate was non-increasing in every gap. A
+simulation of $147{,}980$ arrivals, sampled by inverting
+Proposition~4(i), had a mean rate of $36.995$ ev/s with $\nu=0.528$ and a
+dark rate of $17.463$ ev/s, against $37.032$ ev/s from Proposition~5. The
+check covers the identities and says nothing about fit to data.
